@@ -137,8 +137,11 @@ export function settingsScreen(audio, onBack, onChange) {
 
 const HOWTO = [
   ['The Opticon', `<p>Five rings around one tower: the <b>cell block</b>, the <b>workshops</b>, the open <b>inner yard</b>, the roofed <b>guard corridor</b>, and the <b>outer yard</b> against the perimeter wall. You start in your cell and must get through every ring wall.</p>
-    <p>From the tower, <b>the Watcher</b> can look anywhere, but the prisoners never know where it is looking.</p>
+    <p>From the tower, <b>the Watcher</b> can look anywhere, but the prisoners never know where it is looking. By day it only watches; at night it hunts.</p>
     <p><b>Prisoners</b> win if at least half of them escape before <b>dawn</b>. Exits: the <b>gate</b> (keycard), four <b>outer windows</b> (smash, then climb), the <b>sewer grate</b> (crowbar, 2 turns), and the <b>laundry chute</b> in the guard corridor (locked).</p>`],
+  ['Day and night', `<p><b>Sunrise:</b> the cell doors open and the common yard is yours. Walk anywhere in ring 1 (tap a tile, or use the stick or arrows) and pick up <b>parcels</b>. Everyone can see who carries how many, but nobody knows what's inside until lights out. Drop parcels in shadow or under the canteen and shower roofs to stash them: anything left in the tower's sight is confiscated.</p>
+    <p><b>Sunset:</b> the bell rings and headcount begins. Get back to your own cell in time, or you are escorted there and your parcels are taken. The Watcher may search one cell.</p>
+    <p><b>Lights out:</b> the cells lock and you unwrap your parcels. Get out by picking your lock (1 turn with a lockpick) or forcing your vent (2 noisy turns). The tower only checks beds until it notices someone is missing. A <b>bed dummy</b> fools one check. Then the hunt begins.</p>`],
   ['Moving and noise', `<p>Each prisoner has <b>4 movement</b> a turn. Draw a route with taps or arrows; nothing is spent until you press <b>Move</b>. Doors, vents, windows and ducking past crates cost extra. Heavy items and high Dread slow you.</p>
     <p><b>Sneak</b> costs double and is quiet except on grates and glass. <b>Walk</b> is loud on grates, gravel, puddles and glass. <b>Run</b> gives +2 movement but every step is heard.</p>
     <p>The tower hears <b>what</b> you stepped on and <b>which sector</b> you were in. If you are inside its current beam, it hears the exact tile.</p>`],
