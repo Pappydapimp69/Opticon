@@ -33,6 +33,7 @@ canvas#splash { z-index: 5; }
 canvas#splash.hidden { display: none; }
 #app { position: fixed; inset: 0; z-index: 10; pointer-events: none; }
 #app > * { pointer-events: auto; }
+#app > .vignette, #app > .toast { pointer-events: none; } /* overlays never eat taps */
 button { font: inherit; color: inherit; }
 .hidden { display: none !important; }
 
@@ -102,6 +103,7 @@ body.landscape #hud { grid-template-rows: auto 1fr; grid-template-columns: minma
 body.portrait #hud .left { display: none; }
 #hud .panel { grid-area: panel; background: var(--panel); border-top: 1px solid var(--line); padding: var(--gap);
   display: flex; flex-direction: column; gap: var(--gap); overflow-y: auto; min-height: 0; }
+#hud .panel > *, #hud .left > * { flex-shrink: 0; }
 body.portrait #hud .panel { max-height: 46dvh; border-radius: calc(14px * var(--u)) calc(14px * var(--u)) 0 0; }
 body.landscape #hud .panel { border-top: none; border-left: 1px solid var(--line); }
 .who-card { display: grid; grid-template-columns: auto 1fr auto; gap: calc(4px * var(--u)) var(--gap); align-items: center; }

@@ -7,7 +7,9 @@ import { dirname, join, relative, resolve, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const OUT = resolve(process.argv[2] || join(ROOT, 'dist', 'opticon.html'));
+const ARTIFACT = process.argv.includes('--artifact');
+const outArg = process.argv.slice(2).find((a) => !a.startsWith('--'));
+const OUT = resolve(outArg || join(ROOT, 'dist', ARTIFACT ? 'opticon-artifact.html' : 'opticon.html'));
 
 const modules = new Map(); // id -> code
 function idOf(file) { return relative(ROOT, file).split('\\').join('/'); }
@@ -19,7 +21,8 @@ function resolveSpec(fromId, spec) {
 function transform(id, src) {
   const deps = [];
   const exportsList = [];
-  let code = src;
+  // Drop whole-line and leading block comments so examples in comments are not parsed as imports.
+  let code = src.replace(/^\s*\/\*[\s\S]*?\*\//gm, '').replace(/^\s*\/\/.*$/gm, '');
   const named = (spec) => spec.split(',').map((s) => s.trim()).filter(Boolean).map((s) => {
     const m = s.match(/^(\w+)(?:\s+as\s+(\w+))?$/);
     if (!m) throw new Error(`cannot parse import spec "${s}" in ${id}`);
@@ -81,6 +84,13 @@ const loader = `(function(){\n"use strict";\nconst __defs = {\n${registry}\n};\n
 html = html.replace(/<link rel="stylesheet"[^>]*>/, `<style>\n${css}\n</style>`);
 html = html.replace(/<link rel="manifest"[^>]*>\n?/, '');
 html = html.replace(/<script type="module" src="src\/main.js"><\/script>/, () => `<script>\n${loader.replace(/<\/script/gi, '<\\/script')}\n</script>`);
+if (ARTIFACT) {
+  // Hosted pages get their own document skeleton: ship only title, style and body content.
+  const title = html.match(/<title>[\s\S]*?<\/title>/)[0];
+  const style = html.match(/<style>[\s\S]*?<\/style>/)[0];
+  const body = html.match(/<body>([\s\S]*)<\/body>/)[1];
+  html = `${title}\n<meta name="claude:viewport-fit-sides" content="cover">\n${style}\n${body}`;
+}
 mkdirSync(dirname(OUT), { recursive: true });
 writeFileSync(OUT, html);
 console.log(`wrote ${relative(process.cwd(), OUT)} (${(html.length / 1024).toFixed(0)} KB, ${modules.size} modules)`);
