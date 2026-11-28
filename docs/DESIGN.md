@@ -290,3 +290,4 @@ About sealing exits: the premise was true (16 of 20 N=6 games shared an exit), b
 **Still open**:
 - **N=1**: the Watcher still wins 60–85%. The lone AI prisoner escapes only 0.2–0.3 times per game and panics often, so the AI's Dread handling may be to blame rather than the rules. That needs human play.
 - **N=6**: medium results swing between 10% and 50% across seed sets, so map-to-map variance is large. Cells of 20–30 games cannot tune it.
+- **Confirmation** (120 games, N=6, medium, dawn 18): the Watcher wins 42% and 40% on two separate seed sets of 60. The 10% from 20 harness games was sampling and map variance.
