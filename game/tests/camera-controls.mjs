@@ -72,36 +72,35 @@ function check(cond, label) { console.log(cond ? `  ✓ ${label}` : `  ✗ ${lab
   const o3 = await orbit();
   check(o3.dist > o2.dist, `holding X zooms out (${o2.dist.toFixed(1)} -> ${o3.dist.toFixed(1)})`);
 
-  // After the turn, W must still walk UP the screen. Try each direction the
-  // prisoner can actually step and check the on-screen motion.
-  await page.waitForTimeout(800); // let the eased camera settle
-  const screenOf = () => page.evaluate(async () => {
+  // After the turn, W must still go UP the screen. Stage one step (no commit,
+  // so neither the turn nor the camera moves), then project the prisoner's
+  // tile and the staged tile through the SAME camera at the same moment.
+  await page.waitForTimeout(800);
+  const stagedDelta = () => page.evaluate(async () => {
     const a = window.__opticon, r = a.renderer, p = a.game.prisoners[a.game.activePrisoner];
+    const step = a.stagedPath[0];
+    if (!step) return null;
     const THREE = await import("./lib/three.module.js");
-    const v = new THREE.Vector3(r.worldX(p.x), 0, r.worldZ(p.y)).project(r.camera);
-    return { x: v.x, y: v.y, tx: p.x, ty: p.y };
+    r.camera.updateMatrixWorld();
+    const from = new THREE.Vector3(r.worldX(p.x), 0, r.worldZ(p.y)).project(r.camera);
+    const to = new THREE.Vector3(r.worldX(step.x), 0, r.worldZ(step.y)).project(r.camera);
+    return { x: to.x - from.x, y: to.y - from.y };
   });
-  const keys = [["KeyW", "up", (d) => d.y > Math.abs(d.x)], ["KeyD", "right", (d) => d.x > Math.abs(d.y)],
-                ["KeyS", "down", (d) => -d.y > Math.abs(d.x)], ["KeyA", "left", (d) => -d.x > Math.abs(d.y)]];
+  const keys = [["KeyW", "KeyS", "up", (d) => d.y > Math.abs(d.x)], ["KeyD", "KeyA", "right", (d) => d.x > Math.abs(d.y)],
+                ["KeyS", "KeyW", "down", (d) => -d.y > Math.abs(d.x)], ["KeyA", "KeyD", "left", (d) => -d.x > Math.abs(d.y)]];
   let tested = 0;
-  for (const [key, name, good] of keys) {
-    const before = await screenOf();
+  for (const [key, undo, name, good] of keys) {
     await page.keyboard.press(key);
-    await page.waitForTimeout(150);
-    await page.keyboard.press("Space"); // commit the one-step path
-    await page.waitForTimeout(150);
-    const moved = await page.evaluate(() => window.__opticon.game.turn);
-    // Hotseat hands the turn over; take it straight back so the next key acts.
-    for (let i = 0; i < 3 && (await page.evaluate(() => window.__opticon.input.mode)) === "pass"; i++) { await page.keyboard.press("KeyQ"); await page.waitForTimeout(200); }
-    if ((await page.evaluate(() => window.__opticon.game.turn)) === "Watcher") { await page.keyboard.press("Space"); await page.waitForTimeout(200); await page.keyboard.press("KeyQ"); await page.waitForTimeout(400); }
-    const after = await screenOf();
-    if (after.tx === before.tx && after.ty === before.ty) continue; // blocked that way
-    tested++;
-    check(good({ x: after.x - before.x, y: after.y - before.y }), `after turning the camera, ${key} still moves ${name} on screen`);
-    if (tested >= 2) break;
-    void moved;
+    await page.waitForTimeout(120);
+    const d = await stagedDelta();
+    if (d) {
+      tested++;
+      check(good(d), `after turning the camera, ${key} still steps ${name} on screen`);
+      await page.keyboard.press(undo); // the opposite key un-stages the step
+      await page.waitForTimeout(120);
+    }
   }
-  check(tested >= 1, `at least one direction was walkable to test (${tested})`);
+  check(tested >= 2, `at least two directions were open to test (${tested})`);
 
   check(errors.length === 0, `no console errors (${errors.length} found)`);
   errors.slice(0, 5).forEach((e) => console.log("    •", e));

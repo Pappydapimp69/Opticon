@@ -1233,6 +1233,65 @@ section("no guard post stands at the gate (checked on the finished map)");
   ok(unreachable === 0, `guards can still walk from every post to the gate (${unreachable} cut off)`);
 }
 
+
+section("the building: walled rings, crossed only at openings, every tile reachable");
+{
+  // Flood from the primary spawn through what a prisoner can cross (floor and
+  // doors; lamps and switches are solid), over many seeds. Every floor tile
+  // must be reached (no walled-off wing), and every spawn, item, switch, door
+  // and the gate must have a reachable side to approach from.
+  const crossable = (m, x, y) => {
+    if (x < 0 || y < 0 || x >= m.size || y >= m.size) return false;
+    if (m.tiles[y][x] !== TILE.FLOOR) return false;
+    const o = m.objects[y][x];
+    return o !== OBJ.LIGHT && o !== OBJ.SWITCH;
+  };
+  let boxed = 0, unreachable = 0, maps = 0, wallRingsOk = 0, doorsInWalls = 0, doorsTotal = 0;
+  for (let i = 0; i < 300; i++) {
+    const m = generateMap((i * 2654435761) >>> 0 || 1, { ...MAP_DEFAULTS, prisonerCount: 3 });
+    maps++;
+    const seen = new Set();
+    const q = [m.spawns[0]];
+    while (q.length) {
+      const { x, y } = q.pop();
+      const k = y * m.size + x;
+      if (seen.has(k) || !crossable(m, x, y)) continue;
+      seen.add(k);
+      q.push({ x: x + 1, y }, { x: x - 1, y }, { x, y: y + 1 }, { x, y: y - 1 });
+    }
+    const near = (x, y) => seen.has(y * m.size + x) ||
+      [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => seen.has((y + dy) * m.size + x + dx));
+    for (let y = 0; y < m.size; y++) for (let x = 0; x < m.size; x++) {
+      if (crossable(m, x, y) && !seen.has(y * m.size + x)) boxed++;
+      const o = m.objects[y][x];
+      if ((o === OBJ.SWITCH || o === OBJ.DOOR || o === OBJ.ITEM || o === OBJ.EXIT) && !near(x, y)) unreachable++;
+      if (o === OBJ.DOOR) {
+        doorsTotal++;
+        // A door is a door in a wall: walls on both sides of it, along one axis.
+        const wall = (xx, yy) => m.tiles[yy] && m.tiles[yy][xx] === TILE.WALL;
+        if ((wall(x - 1, y) && wall(x + 1, y)) || (wall(x, y - 1) && wall(x, y + 1))) doorsInWalls++;
+      }
+    }
+    for (const sp of m.spawns) if (!near(sp.x, sp.y)) unreachable++;
+    // Each wall ring really is a wall: most of its tiles are WALL.
+    const c = (m.size - 1) / 2;
+    let rings = 0;
+    for (const R of [7, 10, 13]) {
+      let wall = 0, all = 0;
+      for (let y = 0; y < m.size; y++) for (let x = 0; x < m.size; x++) {
+        if (Math.max(Math.abs(x - c), Math.abs(y - c)) !== R) continue;
+        all++; if (m.tiles[y][x] === TILE.WALL) wall++;
+      }
+      if (wall / all > 0.7) rings++; // 3 openings a side on the inner ring is 12 of 56 tiles
+    }
+    if (rings === 3) wallRingsOk++;
+  }
+  ok(boxed === 0, `no floor is walled off from the spawn (${boxed} boxed tiles across ${maps} maps)`);
+  ok(unreachable === 0, `every spawn, door, switch, item and gate can be reached (${unreachable} not)`);
+  ok(wallRingsOk === maps, `every map has its three wall rings (${wallRingsOk}/${maps})`);
+  ok(doorsTotal > maps && doorsInWalls === doorsTotal, `every door stands in a wall (${doorsInWalls}/${doorsTotal})`);
+}
+
 // --- Summary --------------------------------------------------------------
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

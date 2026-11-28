@@ -205,22 +205,24 @@ export function generateMap(seed = 1, cfg = MAP_DEFAULTS) {
     }
   }
 
-  // --- Radial walls between quadrants create the "spoke" corridors + chokepoints.
-  // Place walls along the 4 diagonals of each ring band, leaving gaps (doorways).
-  addSpokeWalls(tiles, objects, ring, size, c, cfg, rng);
+  // --- The building itself, laid out like the place it depicts (Panopticon.md:
+  // concentric rings around the tower). A wall ring separates each ring from
+  // the next, crossed only at a few openings per side, some of them doors,
+  // and spoke walls on the diagonals split each ring into quadrant wings.
+  // This replaced open floor with ~20 randomly scattered wall blocks, where
+  // "rings" were only labels and doors stood in open floor to be walked
+  // round. Connected BY CONSTRUCTION (every wall has openings on every side,
+  // and every spoke has a gap in the outer yard), not carved afterwards.
+  const openings = buildRingWalls(tiles, objects, ring, size, c, cfg, rng);
 
-  // --- Scatter interior walls to form cover/chokepoints (avoid sealing tiles).
-  scatterWalls(tiles, objects, ring, size, c, rng, cfg);
-
-  // --- Lights + switches: each ring gets a few lamp fixtures grouped to a switch.
-  const lights = placeLightsAndSwitches(tiles, objects, ring, lightGroup, size, c, cfg, rng);
+  // --- Lights + switches: each ring gets a few lamp fixtures grouped to a
+  // switch. A placement that would block a corridor is skipped.
+  const lights = placeLightsAndSwitches(tiles, objects, ring, lightGroup, size, c, cfg, rng, openings);
 
   // --- Windows: breakable shortcuts on "thin" wall segments (floor on both
   // opposite sides), so breaking one actually connects two areas.
   placeWindows(tiles, objects, ring, size, rng, cfg);
 
-  // --- Doors on some ring boundaries so movement inward needs effort.
-  addBoundaryDoors(tiles, objects, ring, size, c, cfg, rng);
 
   // --- Exit gate: on the outer edge of the outermost ring, one cardinal side.
   const exit = placeExit(tiles, objects, ring, size, c, cfg, rng);
@@ -300,32 +302,86 @@ function inBounds(x, y, size) {
   return x >= 0 && y >= 0 && x < size && y < size;
 }
 
-function addSpokeWalls(tiles, objects, ring, size, c, cfg, rng) {
-  // Along the two main diagonals, drop walls but punch a doorway per ring band.
+// Wall rings between the play rings, openings through them, and spoke walls
+// on the diagonals. Returns the set of opening tiles (y*size+x) so later
+// placement can keep them clear.
+//
+// Every wall ring gets OPENINGS_PER_SIDE openings on each of its four sides,
+// so every quadrant wing connects inward and outward; every spoke is open in
+// the outer yard, so the four quadrants connect to each other there. That is
+// what makes the whole building one connected space by construction.
+const OPENINGS_PER_SIDE = 3;
+const DOOR_SHARE = 0.5;        // share of openings that are doors, not archways
+const INNER_SPOKE_GAP = 0.75;  // chance an inner ring's spoke has a gap
+function buildRingWalls(tiles, objects, ring, size, c, cfg, rng) {
+  const moatOuter = cfg.towerRadius + cfg.moatThickness;
+  const openings = new Set();
+  const mark = (x, y) => openings.add(y * size + x);
+  const wallAt = (x, y) => { tiles[y][x] = TILE.WALL; ring[y][x] = 0; };
+
+  // Wall rings: the outermost row of every ring but the last.
+  const wallRadii = [];
+  for (let k = 1; k < cfg.ringCount; k++) wallRadii.push(moatOuter + k * cfg.ringThickness);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      if (ring[y][x] === 0) continue;
-      const dx = x - c;
-      const dy = y - c;
-      const onDiag = Math.abs(Math.abs(dx) - Math.abs(dy)) === 0;
-      if (!onDiag) continue;
-      // Leave a doorway near the middle of each ring band pseudo-randomly.
-      const r = Math.max(Math.abs(dx), Math.abs(dy));
-      if (r % 2 === 0 && rng() < 0.5) continue; // gap
-      tiles[y][x] = TILE.WALL;
+      const r = Math.max(Math.abs(x - c), Math.abs(y - c));
+      if (wallRadii.includes(r)) wallAt(x, y);
     }
   }
-}
 
-function scatterWalls(tiles, objects, ring, size, c, rng, cfg) {
-  const attempts = size * size * 0.12;
-  for (let i = 0; i < attempts; i++) {
-    const x = 1 + Math.floor(rng() * (size - 2));
-    const y = 1 + Math.floor(rng() * (size - 2));
-    if (ring[y][x] === 0) continue;
-    if (tiles[y][x] !== TILE.FLOOR) continue;
-    if (rng() < 0.14) tiles[y][x] = TILE.WALL;
+  // Spokes: the diagonals through every ring.
+  const playOuter = moatOuter + cfg.ringCount * cfg.ringThickness;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = x - c, dy = y - c;
+      const r = Math.max(Math.abs(dx), Math.abs(dy));
+      if (r <= moatOuter || r > playOuter) continue;
+      if (Math.abs(dx) === Math.abs(dy)) wallAt(x, y);
+    }
   }
+  // Spoke gaps: one tile of each spoke, per ring. Always in the outer yard
+  // (the guarantee), by chance further in (loops, so a wing is not a dead end).
+  const diagonals = [[1, -1], [1, 1], [-1, 1], [-1, -1]];
+  for (let k = 1; k <= cfg.ringCount; k++) {
+    const inner = moatOuter + (k - 1) * cfg.ringThickness + 1;
+    const outer = k < cfg.ringCount ? inner + cfg.ringThickness - 2 : playOuter;
+    for (const [sx, sy] of diagonals) {
+      if (k < cfg.ringCount && rng() >= INNER_SPOKE_GAP) continue;
+      const r = inner + Math.floor(rng() * (outer - inner + 1));
+      const x = c + sx * r, y = c + sy * r;
+      tiles[y][x] = TILE.FLOOR;
+      ring[y][x] = k;
+      mark(x, y);
+      // An archway, never a door: the gap sits between two diagonal wall
+      // tiles, so a door there would hang in no straight wall.
+      if (k < cfg.ringCount) rng(); // keep the stream's draw count stable
+    }
+  }
+
+  // Openings through each wall ring, OPENINGS_PER_SIDE per side, kept off
+  // the corners and apart from each other.
+  for (let i = 0; i < wallRadii.length; i++) {
+    const R = wallRadii[i];
+    for (const { dx, dy } of DIR_VEC) {
+      const span = R - 2; // offsets along the side, corners excluded
+      const picks = [];
+      let guard = 50;
+      while (picks.length < OPENINGS_PER_SIDE && guard-- > 0) {
+        const t = -span + Math.floor(rng() * (2 * span + 1));
+        if (picks.some((u) => Math.abs(u - t) < 3)) continue;
+        picks.push(t);
+      }
+      for (const t of picks) {
+        const x = c + dx * R + (dy !== 0 ? t : 0);
+        const y = c + dy * R + (dx !== 0 ? t : 0);
+        tiles[y][x] = TILE.FLOOR;
+        ring[y][x] = 0; // a passage, not a place: nothing is placed on it
+        mark(x, y);
+        if (rng() < DOOR_SHARE) objects[y][x] = OBJ.DOOR;
+      }
+    }
+  }
+  return openings;
 }
 
 // A window only makes sense on a "thin" wall segment — one with FLOOR on
@@ -396,42 +452,57 @@ function placeItems(tiles, objects, ring, size, rng, cfg) {
   return items;
 }
 
-function placeLightsAndSwitches(tiles, objects, ring, lightGroup, size, c, cfg, rng) {
+function placeLightsAndSwitches(tiles, objects, ring, lightGroup, size, c, cfg, rng, openings = new Set()) {
   const lights = [];
   let group = 0;
+  // A lamp or a switch is solid, and the corridors are two squares wide, so a
+  // badly placed pair could wall a wing off. Refuse any spot next to an
+  // opening, and any spot that would cut floor off from the rest.
+  const nextToOpening = (x, y) => DIR_VEC.some(({ dx, dy }) => openings.has((y + dy) * size + (x + dx)));
+  const reachableCount = () => {
+    let start = null;
+    for (let y = 0; y < size && !start; y++) for (let x = 0; x < size && !start; x++) {
+      if (passableForConnectivity(tiles, objects, x, y, size)) start = { x, y };
+    }
+    return start ? floodReachable(tiles, objects, size, start).size : 0;
+  };
+  let open = reachableCount();
+  // Two solids side by side can hide one behind the other in a corner pocket
+  // (the floor count below cannot see that: neither is floor), so keep them apart.
+  const nextToSolid = (x, y) => DIR_VEC.some(({ dx, dy }) => {
+    const o = objects[y + dy] && objects[y + dy][x + dx];
+    return o === OBJ.LIGHT || o === OBJ.SWITCH;
+  });
+  const trySolid = (spot, obj) => {
+    if (!spot || nextToOpening(spot.x, spot.y) || nextToSolid(spot.x, spot.y)) return false;
+    objects[spot.y][spot.x] = obj;
+    const now = reachableCount();
+    if (now !== open - 1) { objects[spot.y][spot.x] = OBJ.NONE; return false; }
+    open = now;
+    return true;
+  };
   for (let rIdx = 1; rIdx <= cfg.ringCount; rIdx++) {
     const perRing = 2 + (rIdx % 2); // 2 or 3 lamp groups per ring
     for (let k = 0; k < perRing; k++) {
-      const spot = randomFloorInRing(tiles, objects, ring, size, rIdx, rng);
+      let spot = null;
+      for (let tries = 0; tries < 8 && !spot; tries++) {
+        const at = randomFloorInRing(tiles, objects, ring, size, rIdx, rng);
+        if (trySolid(at, OBJ.LIGHT)) spot = at;
+      }
       if (!spot) continue;
       const g = group++;
-      objects[spot.y][spot.x] = OBJ.LIGHT;
       lightGroup[spot.y][spot.x] = g;
       lights.push({ x: spot.x, y: spot.y, group: g, radius: 3 + (rIdx % 2) });
       // A switch a short distance away, same ring.
-      const sw = randomFloorInRing(tiles, objects, ring, size, rIdx, rng);
-      if (sw) {
-        objects[sw.y][sw.x] = OBJ.SWITCH;
-        lightGroup[sw.y][sw.x] = g;
+      // Its switch, somewhere else in the same ring. A few tries, since a
+      // refused spot is common in narrow corridors.
+      for (let tries = 0; tries < 8; tries++) {
+        const sw = randomFloorInRing(tiles, objects, ring, size, rIdx, rng);
+        if (trySolid(sw, OBJ.SWITCH)) { lightGroup[sw.y][sw.x] = g; break; }
       }
     }
   }
   return lights;
-}
-
-function addBoundaryDoors(tiles, objects, ring, size, c, cfg, rng) {
-  // On cardinal axes, at each inner ring boundary, place a door to gate progress.
-  for (const { dx, dy } of DIR_VEC) {
-    for (let rIdx = 2; rIdx <= cfg.ringCount; rIdx++) {
-      const rr = cfg.towerRadius + cfg.moatThickness + (rIdx - 1) * cfg.ringThickness + 1;
-      const x = c + dx * rr;
-      const y = c + dy * rr;
-      if (!inBounds(x, y, size)) continue;
-      if (tiles[y][x] === TILE.FLOOR && objects[y][x] === OBJ.NONE && rng() < 0.7) {
-        objects[y][x] = OBJ.DOOR;
-      }
-    }
-  }
 }
 
 // How far (in squares, Chebyshev) a guard post must stand from the gate.
@@ -470,7 +541,10 @@ function placeSpawn(tiles, objects, ring, size, c, cfg, exit) {
   const innerR = cfg.towerRadius + cfg.moatThickness + 2; // just inside ring 1
   let x = Math.max(1, Math.min(size - 2, c + dx * innerR));
   let y = Math.max(1, Math.min(size - 2, c + dy * innerR));
-  const found = nearestFloor(tiles, objects, size, x, y);
+  // Clear floor only: a spawn on a switch or lamp tile (both solid) left the
+  // prisoner standing inside an object, and the connectivity check, which
+  // starts from the spawn, then found nothing and carved through walls.
+  const found = nearestFloor(tiles, objects, size, x, y, true);
   if (found) {
     x = found.x;
     y = found.y;
@@ -555,7 +629,7 @@ function randomFloorInRing(tiles, objects, ring, size, rIdx, rng) {
   return null;
 }
 
-function nearestFloor(tiles, objects, size, sx, sy) {
+function nearestFloor(tiles, objects, size, sx, sy, clearOnly = false) {
   const seen = new Set();
   const q = [{ x: sx, y: sy }];
   while (q.length) {
@@ -564,7 +638,7 @@ function nearestFloor(tiles, objects, size, sx, sy) {
     if (seen.has(key)) continue;
     seen.add(key);
     if (!inBounds(x, y, size)) continue;
-    if (tiles[y][x] === TILE.FLOOR && objects[y][x] !== OBJ.DOOR) return { x, y };
+    if (tiles[y][x] === TILE.FLOOR && (clearOnly ? objects[y][x] === OBJ.NONE : objects[y][x] !== OBJ.DOOR)) return { x, y };
     for (const { dx, dy } of DIR_VEC) q.push({ x: x + dx, y: y + dy });
   }
   return null;
