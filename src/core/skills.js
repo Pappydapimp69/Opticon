@@ -11,7 +11,7 @@ export const WATCHER_SKILLS = Object.freeze({
     desc: 'Announce over the PA: "I see you in ___". Prisoners in that sector gain 2 Dread. You do not learn if it was true.' },
   echo: { name: 'Echo', C: 4, start: 0, target: 'octant',
     desc: 'Listen to one octant. During the next prisoner phase every step there gives you an exact tile, even quiet ones.' },
-  lockdown: { name: 'Lockdown', C: 5, start: 0, target: 'octant',
+  lockdown: { name: 'Lockdown', C: 3, start: 1, target: 'octant',
     desc: 'Seal every door in one octant for 2 rounds. The clang is heard by everyone.' },
   floodlight: { name: 'Floodlight', C: 4, start: 0, target: 'sector',
     desc: 'Light one sector for 2 rounds. Wall and crate shadows there no longer hide anyone from your Gaze.' },

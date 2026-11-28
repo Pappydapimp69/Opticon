@@ -11,9 +11,9 @@ export const WATCHER_DIFFICULTY = {
   //        eps: clue floor (lower = sharper); noise: EV jitter; mp: diffusion budget;
   //        exitBias: drift toward exits; grades: use blurred accuracy as evidence;
   //        look: plan heading/area skills on the predicted (next-round) belief.
-  easy: { eps: 0.3, noise: 0.45, gazeMin: 0.3, mp: 5, exitBias: 0.0, grades: false, look: false, clueBudget: 4 },
-  medium: { eps: 0.1, noise: 0.15, gazeMin: 0.2, mp: 4, exitBias: 0.12, grades: true, look: false, clueBudget: 3 },
-  hard: { eps: 0.04, noise: 0.04, gazeMin: 0.14, mp: 4, exitBias: 0.25, grades: true, look: true, clueBudget: 3 },
+  easy: { eps: 0.3, noise: 0.45, gazeMin: 0.3, mp: 5, exitBias: 0.0, grades: false, look: false, clueBudget: 4, guard: 0.15 },
+  medium: { eps: 0.1, noise: 0.15, gazeMin: 0.2, mp: 4, exitBias: 0.12, grades: true, look: false, clueBudget: 3, guard: 0.45 },
+  hard: { eps: 0.04, noise: 0.04, gazeMin: 0.14, mp: 4, exitBias: 0.25, grades: true, look: true, clueBudget: 3, guard: 0.6 },
 };
 
 const SPOT_V = 1, CATCH_V = 4;
@@ -313,7 +313,8 @@ export function watcherDecide(view, mem, opts = {}) {
     const d = view.doors[mi.chute];
     const sealed = d && d.sealedUntil >= view.round + 1;
     const o = mi.oct[mi.chute];
-    const v = sealed ? 0 : nearChute * (d && !d.locked ? 3 : 1.2) + octMass[o] * 0.05;
+    // the chute is in the roofed corridor: Lockdown is the only answer to it
+    const v = sealed ? 0 : P.guard + nearChute * (d && !d.locked ? 3 : 1.2) + octMass[o] * 0.05 + (d && !d.locked ? 1 : 0);
     cands.push({ v: v * jit(), h: hNon, id: 'lockdown', params: { octant: o } });
   }
   if (charges(view, 'floodlight') >= 1) {
