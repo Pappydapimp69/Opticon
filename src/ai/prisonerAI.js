@@ -71,7 +71,7 @@ export function headingBelief(view, trust) {
 
 function teamModel(view, tm, mi, P) {
   const openSig = Object.entries(view.doors).filter(([, d]) => d.open).map(([k]) => k).join(',') + '|' +
-    Object.keys(view.windows).join(',') + '|' + view.effects.map((e) => `${e.kind}${e.sector ?? e.octant}:${e.until}`).join(',');
+    Object.keys(view.windows).join(',') + '/' + Object.keys(view.boarded || {}).join(',') + '|' + view.effects.map((e) => `${e.kind}${e.sector ?? e.octant}:${e.until}`).join(',');
   const sig = `${view.round}|${view.casts.length}|${view.casts.map((c) => c.knownReal).join('')}|${view.lookouts.length}|${openSig}`;
   if (tm.sig === sig) return tm.model;
   const { cur, next: nxt } = headingBelief(view, P.trust);
@@ -128,10 +128,10 @@ function makeCost(ctx, caps, rs) {
   const round = view.round;
   return (k) => {
     const t = mi.type[k];
-    if (mi.exitT[k]) return t === T.WINDOW ? 2 : view.doors[k]?.open ? 1 : 2;
+    if (mi.exitT[k]) return t === T.WINDOW ? (view.boarded?.[k] ? Infinity : 2) : view.doors[k]?.open ? 1 : 2;
     let c;
     const d = view.doors[k];
-    if (t === T.WINDOW) c = view.windows[k] ? 2 : 4 + 3 * rs;
+    if (t === T.WINDOW) c = view.boarded?.[k] ? Infinity : view.windows[k] ? 2 : 4 + 3 * rs;
     else if (d && (t === T.DOOR || t === T.BARDOOR || t === T.SOLDOOR)) {
       c = d.open ? 1 : 2;
       if (d.locked) {
@@ -175,6 +175,7 @@ function exitSources(ctx, caps, rs) {
     }
   }
   for (const w of mi.perimWindows) {
+    if (view.boarded?.[w]) continue;
     if (view.windows[w]) S.push([w, 0, 0]);
     else for (const n of standNbrs(mi, w)) S.push([n, 4 + (caps.rag ? 1.5 : 4.5) * rs, 0]);
   }
@@ -324,7 +325,7 @@ function actNowBonus(ctx, me, e, rem, gait) {
   for (let q = 0; q < 4; q++) {
     const n = mi.nb[e * 4 + q];
     if (n < 0) continue;
-    if (mi.perim.has(n) && !view.windows[n]) {
+    if (mi.perim.has(n) && !view.windows[n] && !view.boarded?.[n]) {
       if (rem >= 2 + (gait === 'sneak' ? 4 : 2)) return -1e8; // smash and vault this turn
       if (rem >= 2) b = Math.min(b, -1);
     }
@@ -381,7 +382,7 @@ export function prisonerDecide(view, pid, mem, opts = {}) {
   const caps = capsOf(me);
   const crowbarAt = new Set(view.floorItems.filter((it) => it.kind === 'crowbar').map((it) => it.tile));
   const lockSig = Object.entries(view.doors).map(([k, d]) => (d.locked ? 'L' : '') + (d.sealedUntil >= view.round ? `S${d.sealedUntil}` : '')).join('') +
-    Object.keys(view.windows).join(',') + '|' + view.floorItems.length;
+    Object.keys(view.windows).join(',') + '/' + Object.keys(view.boarded || {}).join(',') + '|' + view.floorItems.length;
   const occ = new Set(view.prisoners.filter((p) => p.status === 'free' && p.id !== pid).map((p) => p.tile));
 
   // risk scale: base weight, escalated by stalls, cut near dawn
@@ -435,7 +436,7 @@ export function prisonerDecide(view, pid, mem, opts = {}) {
       if (has('lockpick') && mp >= 1) return { type: 'pick', dir, pid };
     }
     if (n === mi.gate && d.locked && has('keycard') && mp >= 1) return { type: 'key', dir, pid };
-    if (mi.perim.has(n) && !view.windows[n] && mp >= 2) {
+    if (mi.perim.has(n) && !view.windows[n] && !view.boarded?.[n] && mp >= 2) {
       const vaultCost = me.gait === 'sneak' ? 4 : 2;
       const maxMp = RULES.BASE_MP - (caps.cb ? 1 : 0) - (me.dread >= RULES.DREAD_SLOW ? 1 : 0);
       if (mp >= 2 + vaultCost) return { type: 'smash', dir, pid };
@@ -526,7 +527,7 @@ export function prisonerDecide(view, pid, mem, opts = {}) {
       if (n < 0 || !mi.stand[n] || occ.has(n)) continue;
       const t = mi.type[n];
       const d = view.doors[n];
-      const obstacle = (t === T.WINDOW && !view.windows[n]) || (d && d.locked && t !== T.SEWER && d.sealedUntil < view.round);
+      const obstacle = (t === T.WINDOW && !view.windows[n] && !view.boarded?.[n]) || (d && d.locked && t !== T.SEWER && d.sealedUntil < view.round);
       if (!obstacle) continue;
       if (ctx.phi[n] < bestV) { bestV = ctx.phi[n]; bestN = n; }
     }

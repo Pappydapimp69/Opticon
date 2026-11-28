@@ -18,7 +18,7 @@ function common(game) {
     turnPid: s.phase === 'prisoners' ? s.prisoners[s.turn]?.id ?? null : null,
     need: escapeTarget(s), total: s.prisoners.length,
     winner: s.winner, endReason: s.endReason,
-    doors: structuredClone(s.doors), windows: { ...s.windows },
+    doors: structuredClone(s.doors), windows: { ...s.windows }, boarded: { ...(s.boarded || {}) },
     announcements: s.announcements.map((a) => ({ ...a })),
   };
 }

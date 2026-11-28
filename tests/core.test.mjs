@@ -257,7 +257,7 @@ test('win rule: ceil(N/2) escapes win; too few left is a Watcher win', () => {
     // all remaining free? if none free, solitary cannot be rescued
     const free = h.s.prisoners.filter((p) => p.status === 'free').length;
     checkWin(h);
-    if (free === 0) assert.equal(h.s.winner, 'watcher', `n=${n} nobody left to rescue`);
+    if (free === 0) assert.equal(h.s.winner, null, `n=${n}: Solitary is temporary, so nobody is out for good`);
   }
 });
 
@@ -355,4 +355,27 @@ test('movement: sneak doubles cost; clues are surface+sector unless in the wedge
   assert.equal(clue.surface, SURF.GRAVEL);
   assert.equal(clue.exact, false);
   assert.equal(viewFor(g, 'watcher').clues.at(-1).tile, null);
+});
+
+test('dawn scales with team size: bigger teams get a shorter night', () => {
+  assert.equal(newGame(1, 5).s.dawn, 28);
+  assert.equal(newGame(3, 5).s.dawn, 28);
+  assert.equal(newGame(6, 5).s.dawn, 18);
+  assert.equal(createGame({ seed: 5, dawn: 9, prisoners: [{ archetype: 'ghost' }] }).s.dawn, 9, 'explicit dawn wins');
+});
+
+test('Solitary lasts 4 rounds, then the prisoner is returned to their cell (a lone prisoner is not eliminated)', () => {
+  const { g, t } = setupOnVisible(3, 1, true);
+  gazeOnce(g);
+  endPrisoners(g); act(g, { type: 'commit' });
+  g.s.watcher.skills.alarm.charges = 1;
+  act(g, { type: 'skill', id: 'alarm' });
+  const p = g.s.prisoners[0];
+  p.tile = t; p.movedLastTurn = true;
+  gazeOnce(g);
+  assert.equal(p.status, 'solitary');
+  assert.equal(g.s.winner, null, 'not an instant loss for a lone prisoner');
+  for (let k = 0; k < 4 && p.status === 'solitary'; k++) { endPrisoners(g); act(g, { type: 'commit' }); act(g, { type: 'pass' }); }
+  assert.equal(p.status, 'free');
+  assert.equal(p.tile, p.home);
 });

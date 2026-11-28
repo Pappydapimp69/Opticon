@@ -2,7 +2,7 @@
 // A game is { map, s } where `map` is static and `s` is the mutable state.
 // Only `s` is snapshotted for undo and replay.
 import {
-  T, SURF, RULES, VARIANTS, ZONE, OPEN_ZONES, NOISY, LOUD_EVEN_SNEAKING, SOFTENED, ITEMS, ARCHETYPES, DIRS,
+  T, SURF, RULES, VARIANTS, SMALL_TEAM_EYE, DAWN_BY_N, ZONE, OPEN_ZONES, NOISY, LOUD_EVEN_SNEAKING, SOFTENED, ITEMS, ARCHETYPES, DIRS,
 } from './constants.js';
 import {
   idx, xy, inBounds, inWedge, inBeam, SECTOR_COUNT, headingAngle, visibleFromTower, sectorOf, octantOf,
@@ -34,11 +34,11 @@ export function createGame(opts) {
   for (const [k, d] of Object.entries(map.doors)) doors[k] = { ...d, sealedUntil: 0 };
   const s = {
     seed, round: 1, phase: 'prisoners', turn: 0, rng,
-    dawn: opts.dawn ?? RULES.DAWN,
+    dawn: opts.dawn ?? DAWN_BY_N[seats.length] ?? RULES.DAWN,
     watcher: {
       heading: int(rng, 0, 7), pending: null, committed: false, used: false,
       ai: !!opts.watcher?.ai, difficulty: opts.watcher?.difficulty ?? 'medium',
-      skills: Object.fromEntries(WATCHER_SKILL_ORDER.map((id) => [id, newCharge(WATCHER_SKILLS[id].C, WATCHER_SKILLS[id].start, WATCHER_SKILLS[id].max)])),
+      skills: Object.fromEntries(WATCHER_SKILL_ORDER.map((id) => [id, newCharge(WATCHER_SKILLS[id].C * eyeScale(id, seats.length), WATCHER_SKILLS[id].start, WATCHER_SKILLS[id].max)])),
     },
     prisoners: seats.map((seat, k) => {
       const arch = ARCHETYPES[seat.archetype] ? seat.archetype : 'ghost';
@@ -50,13 +50,19 @@ export function createGame(opts) {
         skill: newCharge(PRISONER_SKILLS[ARCHETYPES[arch].skill].C, 1), sprinting: false,
       };
     }),
-    doors, windows: {}, floorItems: map.items.map((it) => ({ ...it })),
+    doors, windows: {}, boarded: {}, usedExits: [], floorItems: map.items.map((it) => ({ ...it })),
     effects: [], clues: [], casts: [], sightings: [], announcements: [], lookouts: [], mirrors: [],
     events: [], log: [], winner: null, endReason: null, nextId: 1, solitaryOpen: false,
   };
   const game = { map, s };
   startPrisonerTurn(game);
   return game;
+}
+
+/** [inferred] Against a small team the eye recharges its real Gaze and Alarm more slowly. */
+function eyeScale(id, n) {
+  if (!VARIANTS.smallTeamSlowEye || (id !== 'gaze' && id !== 'alarm')) return 1;
+  return SMALL_TEAM_EYE[n] ?? 1;
 }
 
 // ---------- helpers ----------
@@ -75,7 +81,7 @@ export function heightAt(game, i) {
   const { map, s } = game;
   const t = map.type[i];
   if (s.doors[i] && s.doors[i].open) return 0;
-  if (t === T.WINDOW && s.windows[i]) return 0;
+  if (t === T.WINDOW && s.windows[i] && !s.boarded[i]) return 0;
   return map.height[i];
 }
 
@@ -113,7 +119,7 @@ export function stepCost(game, p, i) {
   switch (t) {
     case T.FLOOR: case T.BUNK: case T.SEWER: break;
     case T.VENT: c = 2; break;
-    case T.WINDOW: if (!s.windows[i]) return Infinity; c = 2; break;
+    case T.WINDOW: if (!s.windows[i] || s.boarded[i]) return Infinity; c = 2; break;
     case T.DOOR: case T.BARDOOR: case T.SOLDOOR: case T.GATE: case T.CHUTE: {
       const d = s.doors[i];
       if (!d || d.locked || doorSealed(s, i)) return Infinity;
@@ -132,7 +138,7 @@ function isExitTile(game, i) {
   const t = map.type[i];
   if (t === T.GATE || t === T.CHUTE) return true;
   if (t === T.SEWER) return !!s.doors[i]?.open;
-  if (t === T.WINDOW) return map.perimWindows.includes(i) && !!s.windows[i];
+  if (t === T.WINDOW) return map.perimWindows.includes(i) && !!s.windows[i] && !s.boarded[i];
   return false;
 }
 
@@ -220,6 +226,7 @@ function adjacentTarget(game, p, dir) {
 
 function escape(game, p, via) {
   p.status = 'escaped'; p.exitVia = via; p.hunted = 0;
+  if (!game.s.usedExits.includes(p.tile)) game.s.usedExits.push(p.tile);
   log(game.s, `${p.name} escaped via the ${via}.`);
   emit(game.s, { type: 'escape', pid: p.id, via });
 }
@@ -329,6 +336,7 @@ export function prisonerAction(game, a) {
     }
     case 'smash': {
       const i = adjacentTarget(game, p, a.dir);
+      if (map.type[i] === T.WINDOW && s.boarded[i]) return fail('Boarded up after the last breakout.');
       if (map.type[i] !== T.WINDOW || s.windows[i]) return fail('No intact window there.');
       if (p.mp < 2) return fail('Smashing takes 2 movement.');
       p.mp -= 2; p.acted = true;
@@ -442,7 +450,7 @@ function prisonerSkill(game, p, a) {
       const i = adjacentTarget(game, p, a.dir);
       const t = map.type[i];
       if (p.mp < 2) return fail('Shoulder takes 2 movement.');
-      if (t === T.WINDOW && !s.windows[i]) {
+      if (t === T.WINDOW && !s.windows[i] && !s.boarded[i]) {
         s.windows[i] = true;
         addClue(game, p, i, 'smash', { surface: SURF.GLASS, loud: true });
       } else if (s.doors[i]?.locked && ![T.GATE, T.SEWER].includes(t) && !doorSealed(s, i)) {
@@ -469,6 +477,7 @@ function startWatcherPhase(game) {
   const w = s.watcher;
   for (const id of WATCHER_SKILL_ORDER) tickCharge(w.skills[id]);
   w.pending = w.heading; w.committed = false; w.used = false;
+  if (VARIANTS.sealUsedExits) sealBreaches(game);
   emit(s, { type: 'watcherPhase' });
 }
 
@@ -644,6 +653,20 @@ function resolveWatcherSkill(game, id, params, region) {
   return {};
 }
 
+/** [inferred] The breach is noticed: every exit used this round is closed again before the Watcher acts.
+ * Prisoners who went out together this round all made it; the next ones need another way out. */
+function sealBreaches(game) {
+  const { s, map } = game;
+  for (const i of s.usedExits) {
+    const t = map.type[i];
+    if (t === T.WINDOW) { delete s.windows[i]; s.boarded[i] = true; }
+    else if (s.doors[i]) { s.doors[i].locked = true; s.doors[i].open = false; }
+    log(s, `The breach is sealed: ${t === T.WINDOW ? 'a window is boarded up' : t === T.GATE ? 'the gate is relocked' : t === T.SEWER ? 'the sewer grate is bolted down' : 'the chute is locked again'}.`, 'all');
+    emit(s, { type: 'sealed', tile: i });
+  }
+  s.usedExits = [];
+}
+
 export function alarmActive(game) {
   const { s } = game;
   return s.effects.some((e) => e.kind === 'alarm' && e.from <= s.round && e.until >= s.round);
@@ -673,6 +696,7 @@ function capture(game, p, cast) {
   const inside = map.solitary.interior.filter((i) => !s.prisoners.some((q) => q !== p && q.status === 'solitary' && q.tile === i));
   p.tile = inside[0] ?? map.solitary.interior[0];
   p.status = 'solitary'; p.hunted = 0; p.pick = null; p.pry = 0; p.panic = false; p.dread = Math.max(p.dread, 2);
+  p.solitaryUntil = VARIANTS.solitaryRelease ? s.round + VARIANTS.solitaryRelease : Infinity;
   const door = map.solitary.door;
   if (door >= 0) { s.doors[door].locked = true; s.doors[door].open = false; }
   cast.caught.push(p.id);
@@ -696,6 +720,13 @@ function endWatcherPhase(game) {
   }
   s.round += 1;
   s.effects = s.effects.filter((e) => e.until >= s.round);
+  // [inferred] Solitary does not hold you forever: after its term you are returned to your own cell.
+  for (const p of s.prisoners) {
+    if (p.status !== 'solitary' || !(p.solitaryUntil <= s.round)) continue;
+    p.status = 'free'; p.tile = p.home; p.hunted = 0; p.movedLastTurn = true;
+    log(s, `${p.name} is released from Solitary back to their cell.`, 'all');
+    emit(s, { type: 'released', pid: p.id });
+  }
   s.phase = 'prisoners';
   s.turn = -1;
   nextPrisonerOrWatcher(game);
@@ -711,7 +742,7 @@ export function checkWin(game) {
   const free = s.prisoners.filter((p) => p.status === 'free').length;
   const held = s.prisoners.filter((p) => p.status === 'solitary').length;
   if (escaped >= need) { finish(game, 'prisoners', `${escaped} of ${s.prisoners.length} escaped.`); return true; }
-  if (escaped + free + (free > 0 ? held : 0) < need) { finish(game, 'watcher', 'Too few left to escape.'); return true; }
+  if (escaped + free + (free > 0 || VARIANTS.solitaryRelease ? held : 0) < need) { finish(game, 'watcher', 'Too few left to escape.'); return true; }
   return false;
 }
 

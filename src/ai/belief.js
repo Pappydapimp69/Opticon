@@ -227,7 +227,7 @@ export function enterCost(view, mi, i, gait = 'walk') {
   switch (t) {
     case T.FLOOR: case T.BUNK: case T.SEWER: break;
     case T.VENT: c = 2; break;
-    case T.WINDOW: if (!view.windows[i]) return Infinity; c = 2; break;
+    case T.WINDOW: if (!view.windows[i] || view.boarded?.[i]) return Infinity; c = 2; break;
     case T.DOOR: case T.BARDOOR: case T.SOLDOOR: case T.GATE: case T.CHUTE: {
       const d = view.doors[i];
       if (!d || d.locked || d.sealedUntil >= view.round) return Infinity;
@@ -253,7 +253,7 @@ export function isOpenExit(view, mi, i) {
   const t = mi.type[i];
   if (t === T.GATE || t === T.CHUTE) { const d = view.doors[i]; return !!d && !d.locked; }
   if (t === T.SEWER) return !!view.doors[i]?.open;
-  if (t === T.WINDOW) return mi.perim.has(i) && !!view.windows[i];
+  if (t === T.WINDOW) return mi.perim.has(i) && !!view.windows[i] && !view.boarded?.[i];
   return false;
 }
 

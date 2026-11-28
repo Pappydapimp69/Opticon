@@ -263,3 +263,30 @@ Medium-difficulty Watcher win rate, against a target of 45–55%:
 - Every capture so far happens under Alarm.
 - Most send-backs happen in ring A, the atrium.
 - No single global number closes the gap between N=3 and N=6, so an N-dependent rule is needed: an escape target, dawn length or Watcher actions that scale with N. Pending the owner's decision.
+
+### Balance by team size: research, tests and decisions (round 3)
+**Research** (pages read, not search snippets):
+- **Nuns on the Run** (rulespal.com rulebook transcription, "Game End & Winning" and "Catching a Novice"):
+  - The guards win at "capture points greater than or equal to the number of players", or after turn 15.
+  - A caught novice is sent back toward her cell and keeps her keys.
+- **Dead by Daylight** (deadbydaylight.wiki.gg "Exit Gates", "Powering-Up"): the escape work scales with the team, "Generators (equal to Survivors starting the Trial + 1)".
+- **Not Alone** (A.V. Club review, 2017): "The fewer players on the Hunted side, the more unbalanced… the Creature can focus just on cornering one player."
+
+**Tested** (AI vs AI, medium, 30 games per cell unless noted):
+
+| Change | Result | Kept? |
+|---|---|---|
+| `sealUsedExits`: an exit used this round closes before the Watcher acts | N=6 7% → 10%; escapes per game unchanged at 2.9 | No (flag left off) |
+| `smallTeamSlowEye`: Gaze and Alarm recharge ×1.5 at N=1, ×1.25 at N=2 | No effect (83% → 87%) | No (flag left off) |
+| Dawn by team size | N=6 dawn 18 gave 47%; dawn 21 gave 23% | Yes |
+| `solitaryRelease` 4: Solitary lasts 4 rounds, then you're returned to your cell | Removed every "too few left" loss at N=1 | Yes |
+
+About sealing exits: the premise was true (16 of 20 N=6 games shared an exit), but the cause was wrong. Teams just found other exits.
+
+**Adopted** ([inferred]):
+- `DAWN_BY_N`: 28 for 1 to 3 prisoners, 24 for 4, 21 for 5, 18 for 6.
+- `solitaryRelease` = 4 rounds. This fits the owner's "never an instant capture" for a lone prisoner as well.
+
+**Still open**:
+- **N=1**: the Watcher still wins 60–85%. The lone AI prisoner escapes only 0.2–0.3 times per game and panics often, so the AI's Dread handling may be to blame rather than the rules. That needs human play.
+- **N=6**: medium results swing between 10% and 50% across seed sets, so map-to-map variance is large. Cells of 20–30 games cannot tune it.

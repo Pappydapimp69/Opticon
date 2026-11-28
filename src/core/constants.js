@@ -97,4 +97,8 @@ export const ARCHETYPE_ORDER = ['ghost', 'runner', 'tinker', 'trickster', 'looko
 export const DIRS = { N: [0, -1], E: [1, 0], S: [0, 1], W: [-1, 0] };
 
 /** Rule variants under evaluation (off by default; tests/balance.mjs can toggle them). */
-export const VARIANTS = { smashEndsTurn: false, huntedBlocksExit: false, huntedTracked: false };
+export const VARIANTS = { smashEndsTurn: false, huntedBlocksExit: false, huntedTracked: false, sealUsedExits: false, smallTeamSlowEye: false, solitaryRelease: 4 };
+/** [inferred] Dawn by team size: bigger teams get a shorter night (measured, see DESIGN.md). */
+export const DAWN_BY_N = { 1: 28, 2: 28, 3: 28, 4: 24, 5: 21, 6: 18 };
+/** Gaze and Alarm recharge multiplier by prisoner count when smallTeamSlowEye is on (Feint/Voice stay cheap). */
+export const SMALL_TEAM_EYE = { 1: 1.5, 2: 1.25 };
