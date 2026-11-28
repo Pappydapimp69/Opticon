@@ -16,7 +16,7 @@ const require = createRequire(import.meta.url);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
-const PORT = 8231;
+const PORT = 8325;
 
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css" };
 
@@ -49,8 +49,11 @@ async function startAs(page, btn) {
   await page.click(btn);
   await page.waitForTimeout(150);
   await page.hover("#btnStart");
+  // Hold until a NEW game exists (not a fixed 750ms): under load the
+  // hold can end before Start registers, and the test then reads null.
+  await page.evaluate(() => { window.__startMark = window.__opticon?.game || null; });
   await page.mouse.down();
-  await page.waitForTimeout(750);
+  await page.waitForFunction(() => !!window.__opticon?.game && window.__opticon.game !== window.__startMark, null, { timeout: 20000 });
   await page.mouse.up();
   await page.waitForTimeout(500);
   await page.evaluate(() => window.__opticon.renderer.skipIntro());

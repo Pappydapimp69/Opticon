@@ -5,7 +5,8 @@
 // surface removed every mechanic that only reached players through it).
 // Drives the real hotseat path: the Watcher bluffs and double-bluffs with the
 // keys, hands the device over, and the Prisoner must then see BOTH claims, as
-// claims, and never the true facing.
+// claims, and never the true facing; and hear the skills the whole yard
+// would notice (dispatched guards), which also lived only in the log.
 // Run: node game/tests/bluff-claims.mjs
 import { createRequire } from "module";
 import http from "http";
@@ -102,6 +103,14 @@ function check(cond, label) {
   const live = await page.evaluate(() => [window.__opticon.game.watcher.bluff, window.__opticon.game.watcher.bluff2]);
   check(live[0] === c1 && live[1] === c2, `the Watcher's keys set both claims (got ${JSON.stringify(live)})`);
 
+  // And a skill the whole yard would notice: dispatch guards with the keys.
+  await page.keyboard.press("Digit9");
+  await page.waitForTimeout(150);
+  await page.keyboard.press(`Digit${c1 + 1}`);
+  await page.waitForTimeout(150);
+  const dispatched = await page.evaluate(() => window.__opticon.game.watcher.guards.length);
+  check(dispatched > 0, `the Watcher's keys dispatched guards (${dispatched} on the board)`);
+
   await page.keyboard.press("Space"); // scan & end
   await page.waitForTimeout(300);
   const over = await page.evaluate(() => window.__opticon.game.status !== "playing");
@@ -117,6 +126,9 @@ function check(cond, label) {
     check(!s.text.includes(DIRS[s.facing]), `it never names the true facing, ${DIRS[s.facing]} (got ${JSON.stringify(s.text)})`);
     check(s.bluff1 && s.bluff2, `both claim wedges are drawn for the Prisoner (got ${s.bluff1}, ${s.bluff2})`);
     check(!s.gaze, "the true gaze wedge stays hidden from the Prisoner");
+    const banner = await page.evaluate(() => ({ text: document.getElementById("banner").textContent, shown: document.getElementById("banner").classList.contains("show") }));
+    check(banner.shown && banner.text.includes(`Guards dispatched to the ${DIRS[c1]} quadrant`),
+      `the Prisoner is told guards were dispatched (banner ${JSON.stringify(banner.text)})`);
     // Every camera: the claim is the decision, so it must not hide on cycling.
     await page.keyboard.press("KeyV");
     await page.waitForTimeout(400);

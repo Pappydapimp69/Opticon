@@ -169,12 +169,12 @@ export class UI {
       .join("");
   }
 
-  banner(text, cls = "") {
+  banner(text, cls = "", ms = 1600) {
     const b = this.el.banner;
     b.textContent = text;
     b.className = "banner show " + cls;
     if (this._bannerTimer) clearTimeout(this._bannerTimer);
-    this._bannerTimer = setTimeout(() => (b.className = "banner"), 1600);
+    this._bannerTimer = setTimeout(() => (b.className = "banner"), ms);
   }
 
   hint(text) {

@@ -215,6 +215,14 @@ export function createGame(map, opts = {}) {
       // `noise` (see watcherAI.js DIFFICULTY.memory). Unused for a
       // human-controlled Watcher.
       suspicion: [0, 0, 0, 0],
+      // Public announcements made during the Watcher's turn (skills that
+      // change the world where prisoners can see it, guard seizures), and the
+      // snapshot of them the turn leaves behind. Same shape as bluff /
+      // lastBluff and for the same reason (opticon#E28): the event log is
+      // not drawn, so without this channel a Prisoner never learned guards
+      // were sent to their quadrant or that a door had slammed.
+      announcements: [],
+      lastAnnouncements: [],
       // A second claimed direction, unlocked by the DOUBLE_BLUFF skill. Like
       // `bluff` this is a public claim, not the truth.
       bluff2: null,
@@ -412,6 +420,7 @@ function seize(game, p, by) {
   // is announced, and it stays the strongest honest evidence a surviving
   // prisoner gets about where the eye is really pointed.
   game.lastCaught = { x: p.x, y: p.y, round: game.round };
+  if (by === "guards") announce(game, `⛓️ Guards seized Prisoner ${p.id + 1}`);
   logMsg(game, by === "guards"
     ? `Guards seize Prisoner ${p.id + 1} — ${CUSTODY_TURNS} turns before processing.`
     : `The gaze locks on — Prisoner ${p.id + 1} is seized, ${CUSTODY_TURNS} turns before processing.`);
@@ -925,6 +934,7 @@ export function useSkill(game, skill, arg) {
     game.watcher.bluff2 = null;
     spend();
     logMsg(game, `The tower light widens — a full sweep is coming.`);
+    announce(game, "🔦 The tower swept wide — half the yard at once");
     return { ok: true, event: "wide-scan" };
   }
 
@@ -944,6 +954,7 @@ export function useSkill(game, skill, arg) {
     spawnGuards(game, arg);
     spend(dispatchParams(game).cooldown);
     logMsg(game, `Guards dispatched to the ${DIRS[arg]} quadrant.`);
+    announce(game, `🚨 Guards dispatched to the ${DIRS[arg]} quadrant`);
     return { ok: true, event: "dispatch", quadrant: arg };
   }
 
@@ -959,6 +970,7 @@ export function useSkill(game, skill, arg) {
     spend();
     // Public: the lamps themselves come on where every prisoner can see them.
     logMsg(game, `Floodlights hum back on in the ${DIRS[arg]} quadrant.`);
+    announce(game, `💡 Power restored in the ${DIRS[arg]} quadrant`);
     return { ok: true, event: "restore", quadrant: arg, groups: groups.length };
   }
 
@@ -979,6 +991,7 @@ export function useSkill(game, skill, arg) {
     spend();
     // A door slamming is loud and physical — everyone hears this one.
     logMsg(game, `A door slams shut somewhere in the yard.`);
+    announce(game, "🔒 A door slammed shut somewhere in the yard");
     return { ok: true, event: "lock", x, y };
   }
 
@@ -1258,6 +1271,9 @@ export function endWatcherTurn(game) {
   game.watcher.bluff2 = null;
   game.watcher.wideScan = false; // armed for exactly one scan
   if (game.watcher.guards.length) moveGuards(game);
+  // After the guards move, so a seizure they make this turn is included.
+  game.watcher.lastAnnouncements = game.watcher.announcements;
+  game.watcher.announcements = [];
   // Tick every skill cooldown down one Watcher turn.
   for (const k of Object.keys(game.watcher.skills)) {
     if (game.watcher.skills[k] > 0) game.watcher.skills[k] -= 1;
@@ -1333,6 +1349,13 @@ export function noiseAt(game, x, y) {
 // them. The Watcher's bluff *declaration* is deliberately NOT flagged: that
 // claim is meant to be public (it's the paranoia mechanic), only the real
 // rotation is secret.
+// A public announcement: something every prisoner hears about. Only for
+// things the Watcher did that the whole yard would notice — secrets (Echo,
+// the true rotation) never go through here.
+function announce(game, text) {
+  game.watcher.announcements.push(text);
+}
+
 function logMsg(game, msg, opts = {}) {
   game.log.unshift({ round: game.round, msg, watcherOnly: !!opts.watcherOnly });
   if (game.log.length > 60) game.log.pop();

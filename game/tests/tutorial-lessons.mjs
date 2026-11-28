@@ -13,7 +13,7 @@ import { LESSONS } from "../src/tutorial.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
-const PORT = 8232;
+const PORT = 8326;
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css" };
 
 function serve() {

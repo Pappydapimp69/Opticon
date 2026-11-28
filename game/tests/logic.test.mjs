@@ -1192,6 +1192,24 @@ section("A3: Restore Power relights a quadrant's switched-off lamps, never cut o
   ok(pickSkills(h, { skillUse: 1 }, () => 0)[0] === SKILLS.RESTORE, "the AI picks restore when dispatch is cooling");
 }
 
+
+section("public announcements: what the yard hears survives the Watcher's turn; secrets do not");
+{
+  const m = generateMap(4);
+  const g = createGame(m);
+  endPrisonerTurn(g);
+  ok(useSkill(g, SKILLS.DISPATCH, 2).ok, "dispatch accepted");
+  addNoise(g, g.prisoners[0].x, g.prisoners[0].y, "movement");
+  ok(useSkill(g, SKILLS.ECHO, null).ok, "echo accepted");
+  endWatcherTurn(g);
+  const heard = g.watcher.lastAnnouncements;
+  ok(heard.some((t) => /Guards dispatched to the South/.test(t)), `the dispatch is announced (got ${JSON.stringify(heard)})`);
+  ok(!heard.some((t) => /[Ee]cho/.test(t)), "Echo memory stays secret");
+  ok(g.watcher.announcements.length === 0, "the live list is emptied for the next Watcher turn");
+  endPrisonerTurn(g); endWatcherTurn(g);
+  ok(g.watcher.lastAnnouncements.length === 0, "a quiet Watcher turn leaves no stale announcement");
+}
+
 // --- Summary --------------------------------------------------------------
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

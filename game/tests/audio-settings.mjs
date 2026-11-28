@@ -69,8 +69,11 @@ function check(cond, label) {
   await page.click("#playPrisoner");
   await page.waitForTimeout(200);
   await page.hover("#btnStart");
+  // Hold until a NEW game exists (not a fixed 750ms): under load the
+  // hold can end before Start registers, and the test then reads null.
+  await page.evaluate(() => { window.__startMark = window.__opticon?.game || null; });
   await page.mouse.down();
-  await page.waitForTimeout(750);
+  await page.waitForFunction(() => !!window.__opticon?.game && window.__opticon.game !== window.__startMark, null, { timeout: 20000 });
   await page.mouse.up();
   await page.waitForTimeout(300);
   await page.evaluate(() => window.__opticon.renderer.skipIntro());

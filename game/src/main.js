@@ -39,7 +39,7 @@ import { Audio } from "./audio.js";
 import { UI } from "./ui.js";
 import { Tutorial, LESSONS } from "./tutorial.js";
 
-const BUILD = "beta-0.59.0";
+const BUILD = "beta-0.60.0";
 
 // AI companions: single-player modes field a small GROUP of prisoners (the
 // design doc's "Population Scaling" — more prisoners means more paranoia,
@@ -64,6 +64,8 @@ const app = {
   audio: null,
   ui: null,
   game: null,
+  // Watcher announcements heard since the human Prisoner's last turn.
+  news: [],
   // Staged (uncommitted) prisoner path: [{x,y,dir}]. Presentation-only until
   // committed — no sim state changes until the player confirms. Cleared on
   // commit, on a fresh game, and whenever it isn't the Prisoner's turn.
@@ -435,6 +437,15 @@ function showPassDevice() {
   app.input.mode = "pass";
 }
 
+// Open the Prisoner's turn with what the Watcher announced since their last
+// one, if anything; otherwise the plain turn banner.
+function showNewsOr(fallback) {
+  const news = app.news || [];
+  app.news = [];
+  if (news.length) app.ui.banner(news.join("  ·  "), "watcher", 3600);
+  else app.ui.banner(fallback, "prisoner");
+}
+
 function dismissPassDevice() {
   const el = document.getElementById("passDevice");
   if (el) el.classList.add("hidden");
@@ -447,7 +458,8 @@ function dismissPassDevice() {
     app.ui.banner("Watcher's turn", "watcher");
   } else {
     setView("prisoner");
-    app.ui.banner("Prisoner's turn", "prisoner");
+    app.news.push(...g.watcher.lastAnnouncements);
+    showNewsOr("Prisoner's turn");
   }
   app.running = true;
   app.input.mode = "game";
@@ -703,6 +715,7 @@ function startGame(overrides = {}) {
   app.stagedPath = [];
   app.armedSkill = null;
   app.stagedFacing = null;
+  app.news = [];
   app.resultRecorded = false;
   breakArmed = false;
   updateBreakToggleUI();
@@ -1981,9 +1994,14 @@ function scheduleAiWatcher() {
     const g = app.game;
     if (!g || isOver(g)) { app.aiThinking = false; return; }
     const actions = playWatcherTurn(g, playDifficulty(), app.config.seed, exposureTier());
+    // Everything the yard heard this Watcher turn, kept until the human's own
+    // turn: with companions in between, the human sits out several Watcher
+    // turns and would otherwise only ever hear about the last one.
+    app.news.push(...g.watcher.lastAnnouncements);
     for (const a of actions) {
       if (a.type === "rotate") app.audio.play("rotate");
       if (a.type === "bluff") app.audio.play("bluff");
+      if (a.type === "skill") app.audio.play("skill");
       if (a.type === "scan") {
         app.audio.play("scan");
         if (a.caught != null) {
@@ -2003,7 +2021,7 @@ function scheduleAiWatcher() {
     // too, rather than silently waiting on input that will never come.
     if (!isOver(g)) {
       if (humanControlsPrisoner()) {
-        app.ui.banner("Your move", "prisoner");
+        showNewsOr("Your move");
       } else {
         scheduleAiPrisoner();
       }

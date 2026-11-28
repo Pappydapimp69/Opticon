@@ -16,7 +16,7 @@ const require = createRequire(import.meta.url);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
-const PORT = 8215;
+const PORT = 8323;
 
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css" };
 
@@ -81,8 +81,11 @@ async function f11IsUnprevented(page) {
   await page.click("#playPrisoner");
   await page.waitForTimeout(150);
   await page.hover("#btnStart");
+  // Hold until a NEW game exists (not a fixed 750ms): under load the
+  // hold can end before Start registers, and the test then reads null.
+  await page.evaluate(() => { window.__startMark = window.__opticon?.game || null; });
   await page.mouse.down();
-  await page.waitForTimeout(750);
+  await page.waitForFunction(() => !!window.__opticon?.game && window.__opticon.game !== window.__startMark, null, { timeout: 20000 });
   await page.mouse.up();
   await page.waitForTimeout(400);
   check(await f11IsUnprevented(page), "F11 is not preventDefault()'d during gameplay");
