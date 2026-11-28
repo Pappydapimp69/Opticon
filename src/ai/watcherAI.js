@@ -8,12 +8,12 @@ import {
 } from './belief.js';
 
 export const WATCHER_DIFFICULTY = {
-  //        eps: clue floor (lower = sharper); noise: EV jitter; mp: diffusion budget;
+  //        eps: clue floor (lower = sharper); noise: EV jitter; mp: extra diffusion budget over BASE_MP (blurrier);
   //        exitBias: drift toward exits; grades: use blurred accuracy as evidence;
   //        look: plan heading/area skills on the predicted (next-round) belief.
-  easy: { eps: 0.3, noise: 0.45, gazeMin: 0.3, mp: 5, exitBias: 0.0, grades: false, look: false, clueBudget: 4, guard: 0.15 },
-  medium: { eps: 0.1, noise: 0.15, gazeMin: 0.2, mp: 4, exitBias: 0.12, grades: true, look: false, clueBudget: 3, guard: 0.45 },
-  hard: { eps: 0.04, noise: 0.04, gazeMin: 0.14, mp: 4, exitBias: 0.25, grades: true, look: true, clueBudget: 3, guard: 0.6 },
+  easy: { eps: 0.3, noise: 0.45, gazeMin: 0.3, mp: 1, exitBias: 0.1, grades: false, look: false, clueBudget: 4, guard: 0.15 },
+  medium: { eps: 0.1, noise: 0.15, gazeMin: 0.2, mp: 0, exitBias: 0.3, grades: true, look: false, clueBudget: 3, guard: 0.45 },
+  hard: { eps: 0.04, noise: 0.04, gazeMin: 0.14, mp: 0, exitBias: 0.45, grades: true, look: true, clueBudget: 3, guard: 0.6 },
 };
 
 const SPOT_V = 1, CATCH_V = 4;
@@ -34,7 +34,7 @@ function diffuse(b, view, mi, P, cache, round) {
   for (const i of mi.standList) {
     const m = b[i];
     if (m <= 0) continue;
-    const r = reachFrom(view, mi, i, P.mp, cache);
+    const r = reachFrom(view, mi, i, RULES.BASE_MP + P.mp, cache);
     let ws = 0;
     const w = new Float64Array(r.tiles.length);
     const di = mi.dExit[i];
@@ -281,7 +281,7 @@ export function watcherDecide(view, mem, opts = {}) {
   if (charges(view, 'feint') >= 1) {
     let fb = { v: 0 };
     for (const h of headings) for (const side of [-1, 1]) for (let band = 0; band < 3; band++) {
-      const v = feintEV(mi, view, beliefs, (h + side + 8) % 8, band) * 0.3 * jit() + 0.05 * (headScore[h] ?? 0);
+      const v = feintEV(mi, view, beliefs, (h + side + 8) % 8, band) * 0.22 * jit() + 0.05 * (headScore[h] ?? 0);
       if (v > fb.v) fb = { v, h, side, band };
     }
     if (fb.v > 0.03) cands.push({ v: fb.v, h: fb.h, id: 'feint', params: { band: fb.band, side: fb.side } });
@@ -289,13 +289,14 @@ export function watcherDecide(view, mem, opts = {}) {
   const secMass = new Float64Array(32), octMass = new Float64Array(8), roofOct = new Float64Array(8), shadowSec = new Float64Array(32);
   let nearChute = 0;
   const [cx, cy] = mi.chute >= 0 ? xy(mi.chute) : [-99, -99];
-  for (const { b } of future) {
+  for (const { p, b } of future) {
+    const hw = p.hunted > 0 ? CATCH_V : SPOT_V; // a Hunted prisoner hiding in a shadow is the floodlight's best target
     for (const i of mi.standList) {
       const m = b[i];
       if (m <= 0) continue;
       secMass[mi.sec[i]] += m; octMass[mi.oct[i]] += m;
       if (view.map.roof[i]) roofOct[mi.oct[i]] += m;
-      else if (!vis[i]) shadowSec[mi.sec[i]] += m;
+      else if (!vis[i] && view.map.type[i] !== T.BUNK) shadowSec[mi.sec[i]] += m * hw;
       const [x, y] = xy(i);
       if (Math.hypot(x - cx, y - cy) <= 4.5) nearChute += m;
     }
@@ -321,7 +322,7 @@ export function watcherDecide(view, mem, opts = {}) {
     const soon = gz >= 1 || (view.watcher.skills.gaze.eta ?? 9) <= 1;
     let s = 0; for (let k = 1; k < 32; k++) if (shadowSec[k] > shadowSec[s]) s = k;
     const active = view.effects.some((e) => e.kind === 'floodlight' && e.sector === s && e.until >= view.round + 1);
-    cands.push({ v: active ? 0 : shadowSec[s] * (soon ? 0.6 : 0.25) * jit(), h: hNon, id: 'floodlight', params: { sector: s } });
+    cands.push({ v: active ? 0 : shadowSec[s] * (soon ? 1.6 : 0.5) * jit() /* lights the next 2 rounds of Gaze */, h: hNon, id: 'floodlight', params: { sector: s } });
   }
 
   cands.sort((a, z) => z.v - a.v);

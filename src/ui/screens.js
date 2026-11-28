@@ -42,10 +42,10 @@ export function setupScreen(mode, onStart, onBack) {
       <div class="row between"><span class="label">Prisoners</span>
         <div class="row"><button class="btn small" data-nav data-act="fewer">−</button><b style="min-width:2ch;text-align:center">${n}</b><button class="btn small" data-nav data-act="more">+</button></div></div>
       <div class="status">${Math.ceil(n / 2)} must escape before dawn.</div>
-      <div class="seat"><span class="who">Eye</span><span>The Watcher</span>
+      <div class="seat"><span class="who">Eye</span><span class="row">The Watcher <button class="btn small info" data-nav data-act="info" data-k="-1" aria-label="What the Watcher's skills do">?</button></span>
         <button class="btn small ${cfg.watcherHuman ? 'on' : ''}" data-nav data-act="toggleW" ${mode === 'solo-prisoners' || mode === 'demo' ? 'disabled' : ''}>${cfg.watcherHuman ? 'Human' : 'AI'}</button></div>
       ${cfg.prisoners.map((p, k) => `<div class="seat"><span class="who"><span class="swatch" style="background:${ARCHETYPES[p.archetype].color}"></span>P${k + 1}</span>
-        <button class="btn small" data-nav data-act="arch" data-k="${k}" title="${esc(PRISONER_SKILLS[ARCHETYPES[p.archetype].skill].desc)}">${ARCHETYPES[p.archetype].name} · ${PRISONER_SKILLS[ARCHETYPES[p.archetype].skill].name}</button>
+        <span class="row" style="flex-wrap:nowrap"><button class="btn small" style="flex:1" data-nav data-act="arch" data-k="${k}">${ARCHETYPES[p.archetype].name} · ${PRISONER_SKILLS[ARCHETYPES[p.archetype].skill].name}</button><button class="btn small info" data-nav data-act="info" data-k="${k}" aria-label="What ${ARCHETYPES[p.archetype].name} does">?</button></span>
         <button class="btn small ${p.human ? 'on' : ''}" data-nav data-act="toggleP" data-k="${k}" ${mode === 'demo' || mode === 'solo-watcher' ? 'disabled' : ''}>${p.human ? 'Human' : 'AI'}</button></div>`).join('')}
       <div class="row between" style="margin-top:10px"><span class="label">AI difficulty</span>
         <div class="row">${['easy', 'medium', 'hard'].map((d) => `<button class="btn small ${cfg.difficulty === d ? 'on' : ''}" data-nav data-act="diff" data-arg="${d}">${d[0].toUpperCase() + d.slice(1)}</button>`).join('')}</div></div>
@@ -54,7 +54,26 @@ export function setupScreen(mode, onStart, onBack) {
         <button class="btn primary" data-nav data-default data-act="start">${g('A', 'Enter')} Begin the night</button></div>`;
   }
   render();
+  /** Skill pop-up for a seat (k = -1 is the Watcher). Closes on its button, B/Esc, or a tap outside. */
+  function showInfo(k, from) {
+    let body;
+    if (k < 0) {
+      body = `<h3>The Watcher</h3><p class="status">Each round: turn up to 90°, commit, then use one skill. Skills bank up to 3 charges.</p>
+        ${WATCHER_SKILL_ORDER.map((id) => `<p><b>${WATCHER_SKILLS[id].name}</b> <span class="status">recharge ${WATCHER_SKILLS[id].C}</span><br>${esc(WATCHER_SKILLS[id].desc)}</p>`).join('')}`;
+    } else {
+      const a = ARCHETYPES[cfg.prisoners[k].archetype], sk = PRISONER_SKILLS[a.skill];
+      body = `<h3><span class="swatch" style="background:${a.color}"></span>P${k + 1} · ${a.name}</h3><p class="status">${esc(a.blurb)}</p>
+        <p><b>${sk.name}</b> <span class="status">recharges in ${sk.C} turns, banks up to 3</span><br>${esc(sk.desc)}</p>
+        <p class="status">Tap the name to try another archetype.</p>`;
+    }
+    const pop = el(`<div class="popover" role="dialog"><div class="card pop-card">${body}<div class="row end"><button class="btn primary" data-nav data-default data-act="popclose">Got it</button></div></div></div>`);
+    const close = () => { pop.remove(); s.dispatchEvent(new CustomEvent('refocus', { detail: from })); };
+    pop.addEventListener('click', (e) => { if (e.target === pop || e.target.closest('[data-act="popclose"]')) { e.stopPropagation(); close(); } });
+    s.appendChild(pop);
+    s.dispatchEvent(new CustomEvent('refocus', { detail: pop.querySelector('[data-act="popclose"]') }));
+  }
   s.addEventListener('click', (e) => {
+    if (e.target.closest('.popover')) return;
     const b = e.target.closest('[data-act]');
     if (!b || b.disabled) return;
     const k = +b.dataset.k;
@@ -66,6 +85,7 @@ export function setupScreen(mode, onStart, onBack) {
       case 'arch': { const i = ARCHETYPE_ORDER.indexOf(cfg.prisoners[k].archetype); cfg.prisoners[k].archetype = ARCHETYPE_ORDER[(i + 1) % 6]; break; }
       case 'diff': cfg.difficulty = b.dataset.arg; break;
       case 'seed': cfg.seed = (cfg.seed * 1103515245 + 12345) % 1000000; break;
+      case 'info': showInfo(k, b); return;
       case 'back': onBack(); return;
       case 'start':
         if (mode === 'solo-prisoners' && !cfg.prisoners.some((p) => p.human)) cfg.prisoners[0].human = true;

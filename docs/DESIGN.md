@@ -84,7 +84,7 @@ The heading the Watcher commits is also their "passive wedge" for exact clues du
 | Feint | 1 | 1 | A bluff cast 45° to either side of the heading. +1 Dread to everyone it touches. Reveals nothing. |
 | Voice | 3 | 0 | "I see you in ___" for one sector. +2 Dread to everyone in it. |
 | Echo | 4 | 0 | One octant: next prisoner phase, every step there is exact and quiet steps are heard. |
-| Lockdown | 5 | 0 | Seal doors, cell doors and the chute in one octant for 2 rounds. |
+| Lockdown | 3 | 1 | Seal doors, cell doors and the chute in one octant for 2 rounds. (Tuned from 5/0: the roofed chute is out of the Gaze's reach, so Lockdown is the Watcher's only answer to it.) |
 | Floodlight | 4 | 0 | One sector for 2 rounds: gaze shadows there no longer hide anyone (roofs still do). |
 
 ### Charges and accuracy
@@ -166,3 +166,25 @@ Up to 2 can be carried: lockpick, keycard, soft soles, rag, mirror shard, pebble
   - item spots.
 - **AIs** receive a view, never `game.s`.
 - **Simulation randomness**: only the seeded RNG in `src/core/rng.js`.
+
+## Presentation (owner feedback, round 1)
+These rules change how the game looks and sounds, never the rules engine.
+- **[owner]** The map is dark. Light comes only from:
+  - the tower's glow;
+  - a few lamps;
+  - a small radius around each prisoner, in the prisoners' view;
+  - floodlit sectors and live gaze beams;
+  - lightning.
+  
+  Items keep a faint glint so they can still be found.
+- **[owner]** Tiles are large. The camera opens close up, about 38 px per tile on a phone, and follows the active prisoner or the Watcher's aim. ⤢ toggles the full-board overview, and you can pinch, scroll or drag to pan and zoom.
+- **[owner]** Prisoner movement is planned first:
+  - Arrows or taps draw a route line, costed and marked with noisy and exposed steps.
+  - Nothing moves and no movement points are spent until the player confirms with **Move**.
+  - Back or B removes the last step.
+- **[owner]** The setup screen has a **?** pop-up for every seat that explains its skill.
+- **[owner]** Weather changes and is seeded per game (`src/game/weather.js`).
+  - Each round the sky drifts one step between clear, drizzle, rain and storm. Over many games that comes to about 17%, 30%, 33% and 20% of rounds.
+  - Storms throw lightning that shines through the windows and gate into the map, followed by thunder. **[inferred]** Lightning is visual and audio only and reveals nothing to the Watcher.
+- **[owner]** The game has its own score, separate from the menu, and the tension rises with events. That tension comes from dawn approaching, Hunted prisoners, recent sightings, Lockdown, your Dread, and how close the prisoners are to winning.
+- **[owner]** Sounds are muffled by walls between the source and the listener. The listener is your prisoner, or the tower for the Watcher. Rain and music are muffled indoors.

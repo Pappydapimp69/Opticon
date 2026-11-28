@@ -13,13 +13,14 @@ import { viewFor } from './core/view.js';
 import { xy, idx, angleOf, radiusOf, sectorLabel, sectorOf as sectorOfTile } from './core/geometry.js';
 import { BANDS, ITEMS, SIZE } from './core/constants.js';
 import { audio } from './audio/engine.js';
+import { skyFor, indoorAt, occlusion } from './game/weather.js';
 
 const app = document.getElementById('app');
 const boardCanvas = document.getElementById('board');
 const splashCanvas = document.getElementById('splash');
 const renderer = new Renderer(boardCanvas);
 
-const S = { mode: 'splash', screen: null, modal: null, gate: null, ctrl: null, hud: null, cfg: null, dirty: true, beams: [], vignette: null, resultsTimer: 0, reveal: false };
+const S = { renderer, mode: 'splash', screen: null, modal: null, gate: null, ctrl: null, hud: null, cfg: null, dirty: true, beams: [], vignette: null, resultsTimer: 0, reveal: false };
 window.__opticon = S; // test hook (read-only use in tests)
 
 // ---------- layout ----------
@@ -55,13 +56,15 @@ function showScreen(elm) {
   clearScreen();
   S.screen = elm;
   app.appendChild(elm);
-  elm.addEventListener('refocus', (e) => setFocusRoot(elm, e.detail || undefined));
+  elm.addEventListener('refocus', (e) => setFocusRoot(elm.querySelector('.popover') || elm, e.detail || undefined));
   setFocusRoot(elm);
 }
 function showMenu() {
   endGame();
   S.mode = 'menu';
+  audio.setScene?.('menu');
   audio.setMusicMood('menu');
+  renderer.rainLevel = 1;
   showScreen(menuScreen((go) => {
     audio.play('ui_select');
     if (go === 'howto') return showHowto(showMenu);
@@ -102,11 +105,13 @@ async function startGame(cfg) {
   S.vignette = document.createElement('div'); S.vignette.className = 'vignette'; app.appendChild(S.vignette);
   S.ctrl = new Controller(cfg, { onCue, onChange: () => (S.dirty = true) }, ai);
   S.ctrl.hints = settings.hints;
-  renderer.resetCamera();
   renderer.tokens.clear();
   relayout();
+  requestAnimationFrame(() => { renderer.setArea(boardRect()); renderer.resetCamera('close'); const p = S.ctrl?.me(); renderer.centerOn(p && S.ctrl.humanPids.has(p.id) ? p.tile : idx(16, 16), false); });
   S.hud.addEventListener('click', onHudClick);
+  audio.setScene?.('game');
   audio.setMusicMood(S.ctrl.role() === 'watcher' ? 'watcher' : 'prisoners');
+  S.nextStrike = performance.now() + 6000;
   setFocusRoot(S.hud.querySelector('.panel'));
 }
 function endGame() {
@@ -126,6 +131,20 @@ function toast(text, bad = false) {
   setTimeout(() => t.remove(), 2500);
 }
 const pName = (pid) => `P${pid + 1}`;
+/** Where the human is listening from: their prisoner, or the tower. */
+function listenerTile() {
+  const ctrl = S.ctrl, v = ctrl?.prevView;
+  if (!v || ctrl.role() === 'watcher' || ctrl.demo) return idx(16, 16);
+  const mine = v.prisoners.filter((p) => ctrl.humanPids.has(p.id) && p.status === 'free');
+  return (mine.find((p) => p.id === v.turnPid) || mine[0])?.tile ?? idx(16, 16);
+}
+/** Play a sound from a tile, muffled by the walls between it and the listener. */
+function sfxAt(name, tile, opts = {}) {
+  const v = S.ctrl?.prevView;
+  if (!v || tile === null || tile === undefined || tile < 0) { audio.play(name, opts); return; }
+  const o = occlusion(v.map, v.doors, v.windows, listenerTile(), tile);
+  audio.play(name, { pan: panFor(tile), ...opts, muffle: o.muffle, distance: o.distance });
+}
 const panFor = (tile) => { const [x, y] = xy(tile); return Math.max(-1, Math.min(1, (x - 16) / 16)); };
 
 function onCue(c) {
@@ -144,7 +163,8 @@ function onCue(c) {
     case 'clues': {
       c.clues.forEach((cl, k) => setTimeout(() => {
         const name = cl.kind === 'door' ? 'door_creak' : cl.kind === 'smash' ? 'smash' : cl.kind === 'pry' ? 'pry' : cl.kind === 'pick' ? 'lock_pick' : 'step';
-        audio.play(name, { surface: cl.surface, pan: cl.tile !== null ? panFor(cl.tile) : 0, intensity: 0.8 });
+        if (cl.tile !== null) sfxAt(name, cl.tile, { surface: cl.surface, intensity: 0.8 });
+        else audio.play(name, { surface: cl.surface, intensity: 0.8, muffle: 0.35, distance: 0.5 });
         if (cl.kind === 'smash') toast(`Glass breaks — ${cl.exact ? 'you saw where' : sectorLabel(cl.sector)}`);
       }, (c.replay ? 400 : 0) + k * 240));
       break;
@@ -153,19 +173,21 @@ function onCue(c) {
     case 'caught': setTimeout(() => { audio.play('caught'); toast(`${pName(c.pid)} caught — dragged to Solitary`, true); }, c.replay ? 1100 : 400); break;
     case 'escape': audio.play('escape'); toast(`${pName(c.pid)} escaped via the ${c.via}!`); break;
     case 'rescue': audio.play('unlock'); toast(`${pName(c.pid)} is free!`); break;
-    case 'unlock': audio.play('unlock', { pan: panFor(c.tile) }); break;
-    case 'door': audio.play(c.kind === 'cell' || c.kind === 'solitary' ? 'door_bars' : 'door_creak', { pan: panFor(c.tile), intensity: 0.5 }); break;
-    case 'smash': if (role !== 'watcher') audio.play('smash', { pan: panFor(c.tile) }); break;
+    case 'unlock': sfxAt('unlock', c.tile); break;
+    case 'door': sfxAt(c.kind === 'cell' || c.kind === 'solitary' ? 'door_bars' : 'door_creak', c.tile, { intensity: 0.5 }); break;
+    case 'smash': if (role !== 'watcher') sfxAt('smash', c.tile); break;
     case 'voice': audio.play('voice'); toast(`“I see you in ${sectorLabel(c.sector)}.”`, true); break;
     case 'lockdown': audio.play('lockdown'); toast('LOCKDOWN', true); break;
     case 'floodlight': audio.play('floodlight'); break;
-    case 'step': if (c.mine) audio.play('step', { surface: c.surface, pan: panFor(c.tile), intensity: c.gait === 'sneak' ? 0.35 : c.gait === 'run' ? 1 : 0.65 }); break;
+    case 'step': if (c.mine) audio.play('step', { surface: c.surface, pan: panFor(c.tile), intensity: c.gait === 'sneak' ? 0.35 : c.gait === 'run' ? 1 : 0.65 });
+      else sfxAt('step', c.tile, { surface: c.surface, intensity: 0.4 }); break;
     case 'pickup': audio.play('pickup'); break;
     case 'phase': audio.setMusicMood(c.phase === 'watcher' ? (role === 'watcher' ? 'watcher' : 'tense') : 'prisoners'); break;
     case 'yourTurn':
       audio.play('turn_start');
       if (ctrl.both || ctrl.humanPids.size > 1) toast(c.side === 'watcher' ? 'Watcher, your move' : `${pName(c.pid)}, your move`);
       if (c.side === 'prisoners') { const p = ctrl.me(); if (p) renderer.centerOn(p.tile); }
+      else renderer.centerOn(idx(16, 16));
       break;
     case 'gate': audio.play('pass_device'); showGate(c.to); break;
     case 'error': audio.play('ui_error'); break;
@@ -209,7 +231,9 @@ function onHudClick(e) {
   audio.play('ui_select');
   switch (a) {
     case 'pause': openPause(); return;
-    case 'recenter': renderer.resetCamera(); break;
+    case 'recenter': renderer.toggleOverview(); break;
+    case 'move': commitMove(); break;
+    case 'clearPlan': ctrl.clearPlan(); break;
     case 'gait': ctrl.do({ type: 'gait', gait: arg }); break;
     case 'interact': { const o = ctrl.interactions()[+arg]; if (o) ctrl.do(o.a); break; }
     case 'skill': prisonerSkill(); break;
@@ -261,11 +285,15 @@ function itemMenu(kind) {
   if (kind === 'scrap' && ctrl.me()?.archetype === 'tinker') list.unshift({ label: 'Craft a lockpick', a: { type: 'craft' } });
   choose(ITEMS[kind].desc, list);
 }
+function commitMove() {
+  const ctrl = S.ctrl;
+  if (ctrl.commitPlan()) { const p = ctrl.me(); if (p) renderer.centerOn(p.tile); }
+}
 function endTurnPressed() {
   const ctrl = S.ctrl;
   const now = performance.now();
-  if (ctrl.ui.armedEnd > now) { ctrl.ui.armedEnd = 0; ctrl.do({ type: 'end' }); }
-  else { ctrl.ui.armedEnd = now + 1600; ctrl.say('Press End turn again to confirm.'); setTimeout(() => (S.dirty = true), 1700); }
+  if (ctrl.ui.armedEnd > now) { ctrl.ui.armedEnd = 0; ctrl.ui.plan = []; ctrl.do({ type: 'end' }); }
+  else { ctrl.ui.armedEnd = now + 1600; ctrl.say(ctrl.ui.plan.length ? 'Your route has not been walked. Press End turn again to end anyway.' : 'Press End turn again to confirm.'); setTimeout(() => (S.dirty = true), 1700); }
 }
 function passPressed() {
   const ctrl = S.ctrl;
@@ -308,7 +336,7 @@ onIntent((name, arg) => {
     if (['up', 'down', 'left', 'right'].includes(name)) { if (moveFocus(name)) audio.play('ui_move'); return; }
     if (name === 'confirm') { activateFocus(); return; }
     if (name === 'back' || name === 'pause') {
-      const back = layer.querySelector('[data-act="back"],[data-act="close"],[data-go="resume"]');
+      const back = layer.querySelector('.popover [data-act="popclose"]') || layer.querySelector('[data-act="back"],[data-act="close"],[data-go="resume"]');
       if (back) back.click(); else if (S.modal) closeModal();
       return;
     }
@@ -360,20 +388,17 @@ function prisonerIntent(name, arg) {
     if (name === 'back') { ui.mode = 'idle'; ui.cursor = ctrl.me()?.tile ?? -1; return; }
     return;
   }
-  if (DIR[name]) { ui.preview = null; ctrl.do({ type: 'move', dir: DIR[name] }); const p = ctrl.me(); if (p) ui.cursor = p.tile; return; }
+  if (DIR[name]) { if (ctrl.planAdd(DIR[name])) audio.play('ui_move'); else audio.play('ui_error'); renderer.centerOn(ctrl.planEnd()); return; }
   switch (name) {
     case 'tap': {
       const t = renderer.tileAt(arg.x, arg.y);
       if (t < 0) return;
-      if (ui.preview && ui.preview.goal === t) { ctrl.walk(ui.preview.path); ui.preview = null; return; }
-      const path = ctrl.pathTo(t);
-      if (!path || !path.length) { ctrl.say(t === ctrl.me()?.tile ? 'That is you.' : 'No way there this turn.', true); ui.preview = null; return; }
-      ui.preview = { goal: t, path };
-      const cost = path.at(-1).cost;
-      ctrl.say(path.at(-1).ok ? `Route: ${cost} movement. Tap again to go.` : `Too far this turn (${cost}). Tap again to go as far as you can.`);
+      if (ui.plan.length && ui.plan.at(-1) === t) { ctrl.say('Press Move to walk this route, or Clear to change it.'); return; }
+      if (ctrl.planTo(t)) audio.play('ui_move');
       return;
     }
     case 'confirm': {
+      if (ui.plan.length) { commitMove(); return; }
       const opts = ctrl.interactions();
       if (!opts.length) { ctrl.say('Nothing to work on here. Walk up to a lock, window or grate.'); return; }
       if (opts.length === 1) ctrl.do(opts[0].a); else choose('Interact', opts);
@@ -394,9 +419,9 @@ function prisonerIntent(name, arg) {
       ctrl.do({ type: 'gait', gait: order[k] });
       return;
     }
-    case 'back': ctrl.undo(); return;
+    case 'back': if (ui.plan.length) { ui.plan.pop(); ctrl.say(''); } else ctrl.undo(); return;
     case 'rtrig': case 'end': endTurnPressed(); return;
-    case 'ltrig': renderer.resetCamera(); return;
+    case 'ltrig': renderer.toggleOverview(); return;
   }
 }
 
@@ -467,6 +492,13 @@ function frame(t) {
   const ui = {};
   if (role === 'watcher' && !S.reveal) {
     Object.assign(ui, ctrl.watcherPreview());
+    // keep the part of the prison the Watcher is aiming at in view
+    if (ctrl.humanCanAct() && ui.wedge && renderer.follow !== null && !['voice', 'floodlight', 'echo', 'lockdown'].includes(ctrl.ui.skill)) {
+      const deg = ui.feint ? ui.feint.deg : ui.wedge.deg, b = BANDS[(ui.feint || ui.wedge).band ?? 1];
+      const r = (b.r0 + Math.min(b.r1, 16)) / 2, a = (deg * Math.PI) / 180;
+      renderer.follow = idx(Math.round(16 + Math.sin(a) * r), Math.round(16 - Math.cos(a) * r));
+    }
+    if (['voice', 'floodlight', 'echo', 'lockdown'].includes(ctrl.ui.skill) && ctrl.ui.cursor >= 0 && renderer.follow !== null) renderer.follow = ctrl.ui.cursor;
     if (['voice', 'floodlight', 'echo', 'lockdown'].includes(ctrl.ui.skill)) ui.cursor = ctrl.ui.cursor;
     if (ctrl.ui.clueSel !== null) {
       const c = v.clues.find((q) => q.id === ctrl.ui.clueSel);
@@ -474,8 +506,25 @@ function frame(t) {
     }
   } else if (v) {
     if (ctrl.ui.mode === 'target') ui.cursor = ctrl.ui.cursor;
-    if (ctrl.ui.preview) ui.path = ctrl.ui.preview.path;
+    if (ctrl.humanCanAct()) ui.plan = ctrl.planView();
     if (v.phase === 'prisoners') ui.lastCasts = (v.casts || []).filter((c) => c.round === v.round - 1);
+  }
+  // weather: seeded sky per round; storms throw lightning through the windows
+  const sky = v ? skyFor(v.seed, v.round) : null;
+  if (sky) {
+    renderer.rainLevel = sky.rain;
+    if (sky.id === 'storm' && t > (S.nextStrike || 0)) {
+      renderer.strike(t, 0.7 + Math.random() * 0.3);
+      const dist = Math.random();
+      const indoor = indoorAt(v.map, listenerTile(), role);
+      setTimeout(() => audio.thunder ? audio.thunder({ distance: dist, muffle: indoor * 0.7 }) : audio.play('thunder'), 250 + dist * 2200);
+      S.nextStrike = t + 7000 + Math.random() * 14000;
+    }
+    if (t > (S.envAt || 0)) {
+      S.envAt = t + 400;
+      audio.setEnvironment?.({ rain: sky.rain, indoor: indoorAt(v.map, listenerTile(), role) });
+      audio.setIntensity?.(tension(v, role));
+    }
   }
   S.beams = S.beams.filter((b) => t < b.t0 + b.dur);
   ui.beams = S.beams;
@@ -495,6 +544,23 @@ function frame(t) {
   }
 }
 requestAnimationFrame(frame);
+
+/** Music tension from what this viewer knows: dawn approaching, hunts, captures, lockdowns, Dread. */
+function tension(v, role) {
+  if (v.phase === 'over') return 0.1;
+  let x = Math.pow(v.round / v.dawn, 2) * 0.35;
+  const hunted = v.prisoners.filter((p) => p.status === 'free' && p.hunted > 0).length;
+  x += Math.min(0.3, hunted * 0.18);
+  if (v.sightings.some((s) => s.round >= v.round - 1)) x += 0.2;
+  if ((v.effects || []).some((e) => e.kind === 'lockdown' && e.until >= v.round)) x += 0.1;
+  if (role !== 'watcher') {
+    const mine = v.prisoners.filter((p) => S.ctrl.humanPids.has(p.id) && p.status === 'free');
+    x += Math.max(0, ...mine.map((p) => p.dread)) * 0.05;
+  }
+  const out = v.prisoners.filter((p) => p.status === 'escaped').length;
+  if (out >= v.need - 1 && v.need > 1) x += 0.12;
+  return Math.max(0, Math.min(1, x));
+}
 
 function candidateTiles(v, c) {
   const out = [];

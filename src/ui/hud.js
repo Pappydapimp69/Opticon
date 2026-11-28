@@ -2,10 +2,15 @@
 import { ARCHETYPES, ITEMS, BANDS, OCTANTS } from '../core/constants.js';
 import { sectorLabel } from '../core/geometry.js';
 import { SURFACE_GLYPH, SURFACE_NAME } from '../render/art.js';
+import { skyFor } from '../game/weather.js';
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const pips = (n, max = 3) => `<span class="pips">${Array.from({ length: max }, (_, k) => `<b class="${k < n ? 'on' : ''}"></b>`).join('')}</span>`;
 const meter = (n, max, cls = '') => `<span class="meter ${cls}">${Array.from({ length: max }, (_, k) => `<i class="${k < n ? 'on' : ''}"></i>`).join('')}</span>`;
+function mpMeter(mp, plan) {
+  const used = plan ? Math.min(plan.total, mp) : 0;
+  return `<span class="meter mp">${Array.from({ length: Math.max(mp, 4) }, (_, k) => `<i class="${k < mp - used ? 'on' : k < mp ? 'plan' : ''}"></i>`).join('')}</span>`;
+}
 const g = (pad, kbd) => `${pad ? `<span class="glyph pad-only">${pad}</span>` : ''}${kbd ? `<span class="glyph kbd-only">${kbd}</span>` : ''}`;
 
 export function buildHud(app) {
@@ -33,7 +38,7 @@ export function updateHud(hud, ctrl) {
   const phaseEl = top.querySelector('.phase'), roundEl = top.querySelector('.round'), escEl = top.querySelector('.esc-count');
   const turnP = v.turnPid !== null ? v.prisoners[v.turnPid] : null;
   phaseEl.textContent = v.phase === 'watcher' ? 'The Watcher' : v.phase === 'over' ? 'Morning' : `Prisoners · ${turnP ? turnP.name : ''}`;
-  roundEl.textContent = `Round ${v.round}/${v.dawn}`;
+  roundEl.textContent = `Round ${v.round}/${v.dawn} · ${skyFor(v.seed, v.round).label}`;
   const escaped = v.prisoners.filter((p) => p.status === 'escaped').length;
   escEl.textContent = `Out ${escaped}/${v.need}`;
 
@@ -64,6 +69,9 @@ function prisonerPanel(v, ctrl) {
   if (!ctrl.humanCanAct()) return `<div class="who-card"><span class="swatch" style="background:${ARCHETYPES[p.archetype].color}"></span><div class="name">${p.name} is moving…</div></div>`;
   const arch = ARCHETYPES[p.archetype];
   const sk = p.skill;
+  const plan = ctrl.planView();
+  const moveRow = plan ? `<div class="row"><button class="btn primary" data-act="move">${g('A', 'Enter')} Move (${plan.steps.filter((x) => x.ok).length} step${plan.steps.filter((x) => x.ok).length === 1 ? '' : 's'})</button><button class="btn" data-act="clearPlan">Clear route</button>
+    ${plan.steps.some((x) => x.noisy) ? '<span class="status" style="color:#ffb4ae">◎ noisy steps</span>' : ''} ${plan.steps.some((x) => x.exposed) ? '<span class="status">◉ exposed to the tower</span>' : ''}</div>` : '';
   const badges = [p.hunted > 0 ? `<span class="badge hunted">Hunted ${p.hunted}</span>` : '', p.panic ? '<span class="badge panic">PANIC</span>' : '', p.holdStill ? '<span class="badge">Holding still</span>' : ''].join(' ');
   const gaits = ['sneak', 'walk', 'run'].map((gt) => `<button class="btn small ${p.gait === gt ? 'on' : ''}" data-act="gait" data-arg="${gt}" ${p.moved ? 'disabled' : ''}>${gt[0].toUpperCase() + gt.slice(1)}</button>`).join('');
   const items = p.items.length ? p.items.map((k) => `<button class="btn small" data-act="item" data-arg="${k}" title="${esc(ITEMS[k].desc)}">${esc(ITEMS[k].name)}</button>`).join('') : '<span class="status">No items (max 2)</span>';
@@ -74,12 +82,12 @@ function prisonerPanel(v, ctrl) {
   return `
     <div class="who-card"><span class="swatch" style="background:${arch.color}"></span>
       <div><div class="name">${p.name} · ${arch.name}</div><div class="arch">${esc(arch.blurb)}</div></div><div>${badges}</div>
-      <div class="label">Move</div><div>${meter(p.mp, Math.max(p.mp, 4), 'mp')} <span class="eta">${p.mp}</span></div><div></div>
+      <div class="label">Move</div><div>${mpMeter(p.mp, plan)} <span class="eta">${plan ? `${Math.min(plan.total, p.mp)} of ${p.mp} planned` : p.mp}</span></div><div></div>
       <div class="label">Dread</div><div>${meter(p.dread, 5)}</div><div></div>
     </div>
     <div class="row">${gaits} ${g('LB/RB', '')}</div>
     <div class="row"><span class="label">Items</span> ${items}</div>
-    ${targeting}${choose}
+    ${moveRow}${targeting}${choose}
     <div class="actions">${inter}${skillBtn}
       <button class="btn" data-act="steady" ${p.moved || p.acted ? 'disabled' : ''} title="Calm down: −2 Dread, ends your turn">Steady</button>
       <button class="btn" data-act="undo" ${ctrl.canUndo() ? '' : 'disabled'}>${g('B', 'Z')} Undo</button>
@@ -93,7 +101,7 @@ function hintLine(ctrl) {
   if (!ctrl.hints) return '';
   return ctrl.role() === 'watcher'
     ? '<div class="msg">Turn up to 90°, commit, then use one skill. Gaze is real; Feint only looks real.</div>'
-    : '<div class="msg">Tap a tile to plan a route, tap again to go. Blue shadow is hidden from the tower.</div>';
+    : '<div class="msg">Tap a tile or use the arrows to draw a route, then Move. Nothing is spent until you move. Lit floor is exposed; blue shadow is hidden.</div>';
 }
 
 function watcherPanel(v, ctrl) {

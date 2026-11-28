@@ -12,12 +12,13 @@ export class Renderer {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.area = { x: 0, y: 0, w: 300, h: 300 };
-    this.zoom = 1; this.panX = 0; this.panY = 0;
+    this.zoom = 1; this.panX = 0; this.panY = 0; this.follow = null; this.overview = false;
     this.static = null; this.staticKey = '';
     this.visKey = ''; this.vis = null;
     this.tokens = new Map(); // pid -> {x, y}
     this.rain = [];
     this.reduced = false;
+    this.rainLevel = 1; this.rainNow = 1; this.flash = null;
     this.resize();
   }
 
@@ -29,15 +30,32 @@ export class Renderer {
     this.vw = w; this.vh = h;
   }
   setArea(r) { this.area = { x: r.x, y: r.y, w: Math.max(50, r.width ?? r.w), h: Math.max(50, r.height ?? r.h) }; }
-  resetCamera() { this.zoom = 1; this.panX = 0; this.panY = 0; }
-  pan(dx, dy) { this.panX += dx; this.panY += dy; this.clampPan(); }
+  /** Zoom that makes tiles comfortably large (about 38px on phones, more on big screens). */
+  closeZoom() {
+    const fit = Math.min(this.area.w, this.area.h) / (SIZE + 0.6);
+    const target = Math.max(38, Math.min(this.vw, this.vh) / 22);
+    return Math.max(1, Math.min(5, target / fit));
+  }
+  resetCamera(mode = 'close') {
+    this.zoom = mode === 'fit' ? 1 : this.closeZoom();
+    this.panX = 0; this.panY = 0; this.follow = null;
+    this.overview = mode === 'fit';
+  }
+  toggleOverview() {
+    const keep = this.follow;
+    this.resetCamera(this.overview ? 'close' : 'fit');
+    if (!this.overview && keep !== null && keep !== undefined) this.centerOn(keep, false);
+  }
+  pan(dx, dy) { this.follow = null; this.panX += dx; this.panY += dy; this.clampPan(); }
   zoomBy(f, x, y) {
     const before = this.toBoard(x, y);
-    this.zoom = Math.max(1, Math.min(4, this.zoom * f));
+    this.zoom = Math.max(1, Math.min(5, this.zoom * f));
+    this.overview = this.zoom <= 1.01;
     const ts = this.ts();
     const ox0 = this.area.x + this.area.w / 2 - (SIZE / 2) * ts;
     const oy0 = this.area.y + this.area.h / 2 - (SIZE / 2) * ts;
     this.panX = x - before.x * ts - ox0; this.panY = y - before.y * ts - oy0;
+    this.follow = null;
     this.clampPan();
   }
   clampPan() {
@@ -56,12 +74,21 @@ export class Renderer {
     const x = Math.floor(b.x), y = Math.floor(b.y);
     return x >= 0 && y >= 0 && x < SIZE && y < SIZE ? idx(x, y) : -1;
   }
-  centerOn(tile) {
-    if (this.zoom <= 1.01 || tile < 0) return;
-    const [x, y] = xy(tile);
+  /** Glide the camera so `tile` is centred (no-op in the full-board overview). */
+  centerOn(tile, smooth = true) {
+    if (tile < 0 || tile === undefined || tile === null) return;
+    this.follow = tile;
+    if (!smooth) { this.stepCamera(1); }
+  }
+  stepCamera(k = 0.15) {
+    if (this.follow === null || this.follow === undefined || this.overview) return;
+    const [x, y] = xy(this.follow);
     const ts = this.ts();
-    this.panX = -((x + 0.5 - SIZE / 2) * ts); this.panY = -((y + 0.5 - SIZE / 2) * ts);
-    this.clampPan();
+    const tx = -((x + 0.5 - SIZE / 2) * ts), ty = -((y + 0.5 - SIZE / 2) * ts);
+    const ox = this.panX, oy = this.panY;
+    this.panX = tx; this.panY = ty; this.clampPan();
+    const cx = this.panX, cy = this.panY;
+    this.panX = ox + (cx - ox) * k; this.panY = oy + (cy - oy) * k;
   }
 
   // ---------- static layer ----------
@@ -134,6 +161,7 @@ export class Renderer {
     if (!view) return;
     const map = view.map;
     this.buildStatic(map, role === 'watcher' ? 'watcher' : 'prisoners');
+    this.stepCamera();
     const { ox, oy, ts } = this.origin();
     const P = (tx, ty) => [ox + tx * ts, oy + ty * ts];
     const tc = (i) => { const [x, y] = xy(i); return [ox + (x + 0.5) * ts, oy + (y + 0.5) * ts]; };
@@ -174,8 +202,12 @@ export class Renderer {
       for (const i of ui.candidates) { const [x, y] = xy(i); ctx.strokeRect(ox + x * ts + ts * 0.15, oy + y * ts + ts * 0.15, ts * 0.7, ts * 0.7); }
     }
 
+    if (role !== 'watcher') this.drawPrisoners(ctx, view, ui, tc, ts, t, role);
+
+    // Night: everything sits in darkness except what some light reaches.
+    this.drawDarkness(ctx, view, role, ui, tc, ts, t, tcx, tcy);
+    if (role !== 'watcher' && view.floorItems) this.drawItemGlints(ctx, view, tc, ts, t);
     if (role === 'watcher') this.drawWatcherIntel(ctx, view, ui, tc, ts, t);
-    else this.drawPrisoners(ctx, view, ui, tc, ts, t, role);
 
     // the eye's wedge preview (watcher only) and cast animations
     if (role === 'watcher' && ui.wedge) this.drawWedge(ctx, tcx, tcy, ts, ui.wedge.deg, ui.wedge.band, 'rgba(243,216,146,0.10)', 'rgba(243,216,146,0.55)', ui.wedge.dash);
@@ -184,14 +216,7 @@ export class Renderer {
     if (ui.lastCasts) for (const c of ui.lastCasts) this.drawWedge(ctx, tcx, tcy, ts, c.centerDeg, c.band, 'rgba(255,220,150,0.035)', 'rgba(255,220,150,0.22)', true);
 
     this.drawEye(ctx, tcx, tcy, ts, role, view, ui, t);
-
-    if (ui.path && ui.path.length) {
-      for (let k = 0; k < ui.path.length; k++) {
-        const [cx, cy] = tc(ui.path[k].tile);
-        ctx.fillStyle = ui.path[k].ok ? 'rgba(243,216,146,0.9)' : 'rgba(224,87,79,0.9)';
-        ctx.beginPath(); ctx.arc(cx, cy, ts * (k === ui.path.length - 1 ? 0.2 : 0.11), 0, 6.3); ctx.fill();
-      }
-    }
+    if (ui.plan) this.drawPlan(ctx, ui.plan, tc, ts, t);
     if (ui.cursor >= 0 && ui.cursor !== undefined) {
       const [x, y] = xy(ui.cursor);
       const pulse = 0.6 + 0.4 * Math.sin(t / 180);
@@ -206,6 +231,143 @@ export class Renderer {
 
     this.drawCompass(ctx, tcx, tcy, ts, role);
     if (!this.reduced) this.drawRain(ctx, t);
+  }
+
+  /** Lamp positions: spoke doorways and the yard, fixed per map (decor only). */
+  lamps(map) {
+    if (this.lampKey === map.seed) return this.lampList;
+    const out = [];
+    for (const [k, d] of Object.entries(map.doors)) if (d.kind === 'spoke' || d.kind === 'gate') out.push({ tile: +k, r: 2.6 });
+    for (let q = 0; q < 8; q++) {
+      const a = deg2rad(22.5 + 45 * q), x = Math.round(16 + Math.sin(a) * 14.2), y = Math.round(16 - Math.cos(a) * 14.2);
+      const i = idx(x, y);
+      if (map.type[i] === T.FLOOR) out.push({ tile: i, r: 2.4 });
+    }
+    this.lampKey = map.seed; this.lampList = out;
+    return out;
+  }
+
+  drawDarkness(ctx, view, role, ui, tc, ts, t, tcx, tcy) {
+    const dpr = this.dpr;
+    const c = this.darkCanvas || (this.darkCanvas = document.createElement('canvas'));
+    if (c.width !== this.canvas.width || c.height !== this.canvas.height) { c.width = this.canvas.width; c.height = this.canvas.height; }
+    const g = c.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over';
+    g.clearRect(0, 0, c.width, c.height);
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const fe = this.flashEnv(t);
+    g.fillStyle = `rgba(2,4,8,${(role === 'watcher' ? 0.78 : 0.86) * (1 - 0.45 * fe)})`;
+    g.fillRect(0, 0, this.vw, this.vh);
+    g.globalCompositeOperation = 'destination-out';
+    const hole = (x, y, r, a = 1) => {
+      const grd = g.createRadialGradient(x, y, 0, x, y, r);
+      grd.addColorStop(0, `rgba(0,0,0,${a})`); grd.addColorStop(0.55, `rgba(0,0,0,${a * 0.75})`); grd.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = grd; g.beginPath(); g.arc(x, y, r, 0, 6.3); g.fill();
+    };
+    hole(tcx, tcy, ts * (role === 'watcher' ? 8.5 : 7.5), 0.95);
+    for (const l of this.lamps(view.map)) {
+      const [x, y] = tc(l.tile);
+      const fl = 0.85 + 0.15 * Math.sin(t / 230 + l.tile) * Math.sin(t / 510 + l.tile * 3);
+      hole(x, y, ts * l.r * fl, 0.8);
+    }
+    if (role !== 'watcher') {
+      for (const p of view.prisoners) {
+        if (p.status !== 'free') continue;
+        const pos = this.tokens.get(p.id);
+        const [x, y] = pos ? [pos.x, pos.y] : tc(p.tile);
+        hole(x, y, ts * (view.turnPid === p.id ? 4.4 : 3.3), 0.95);
+      }
+    } else {
+      for (const cl of view.clues) if (cl.exact && cl.round >= view.round - 1) { const [x, y] = tc(cl.tile); hole(x, y, ts * 1.6, 0.7); }
+    }
+    for (const e of view.effects || []) {
+      if (e.kind !== 'floodlight' || e.until < view.round) continue;
+      const sr = this.sectorRange(e.sector);
+      this.annularPath(g, tcx, tcy, ts, sr.a0, sr.a1, sr.r0, sr.r1); g.fillStyle = 'rgba(0,0,0,0.85)'; g.fill();
+    }
+    for (const b of ui.beams || []) {
+      const k = (t - b.t0) / b.dur;
+      if (k <= 0 || k >= 1) continue;
+      const fade = k < 0.7 ? Math.min(1, k * 3) : 1 - (k - 0.7) / 0.3;
+      const band = BANDS[b.band];
+      this.annularPath(g, tcx, tcy, ts, b.centerDeg - 45, b.centerDeg + 45, band.r0, Math.min(band.r1, 16.8));
+      g.fillStyle = `rgba(0,0,0,${0.9 * fade})`; g.fill();
+    }
+    if (ui.plan) for (const st of ui.plan.steps) { const [x, y] = tc(st.tile); hole(x, y, ts * 1.2, 0.6); }
+    if (fe > 0.02) this.windowShafts(g, view.map, tc, ts, fe, 'cut');
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(c, 0, 0); ctx.restore();
+    if (fe > 0.02) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; this.windowShafts(ctx, view.map, tc, ts, fe, 'light'); ctx.restore(); }
+  }
+
+  /** Lightning: a quick double strike envelope (0..1). */
+  flashEnv(t) {
+    const f = this.flash;
+    if (!f || this.reduced) return 0;
+    const dt = t - f.t0;
+    if (dt < 0 || dt > 900) return 0;
+    const a = Math.exp(-dt / 110), b = dt > 170 ? 0.75 * Math.exp(-(dt - 170) / 160) : 0;
+    return Math.min(1, (a + b) * f.power);
+  }
+  strike(t, power = 1) { this.flash = { t0: t, power }; }
+
+  /** Light falling in through every window, spreading toward the tower. */
+  windowShafts(g, map, tc, ts, fe, mode) {
+    for (let i = 0; i < map.type.length; i++) {
+      if (map.type[i] !== T.WINDOW && map.type[i] !== T.GATE) continue;
+      const [wx, wy] = tc(i);
+      const [cx, cy] = tc(16 * 33 + 16);
+      let dx = cx - wx, dy = cy - wy; const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
+      const px = -dy, py = dx, L = ts * (map.perimWindows.includes(i) ? 7.5 : 5), w0 = ts * 0.45, w1 = ts * 1.8;
+      g.beginPath();
+      g.moveTo(wx + px * w0, wy + py * w0); g.lineTo(wx - px * w0, wy - py * w0);
+      g.lineTo(wx + dx * L - px * w1, wy + dy * L - py * w1); g.lineTo(wx + dx * L + px * w1, wy + dy * L + py * w1); g.closePath();
+      const grd = g.createLinearGradient(wx, wy, wx + dx * L, wy + dy * L);
+      if (mode === 'cut') { grd.addColorStop(0, `rgba(0,0,0,${0.95 * fe})`); grd.addColorStop(1, 'rgba(0,0,0,0)'); }
+      else { grd.addColorStop(0, `rgba(205,225,255,${0.55 * fe})`); grd.addColorStop(1, 'rgba(205,225,255,0)'); }
+      g.fillStyle = grd; g.fill();
+    }
+  }
+
+  /** Items keep a faint glint in the dark so they can be found. */
+  drawItemGlints(ctx, view, tc, ts, t) {
+    for (const it of view.floorItems) {
+      const [x, y] = tc(it.tile);
+      const a = 0.25 + 0.25 * Math.sin(t / 400 + it.tile);
+      ctx.fillStyle = `rgba(243,216,146,${a})`;
+      ctx.beginPath(); ctx.arc(x, y, Math.max(1.5, ts * 0.08), 0, 6.3); ctx.fill();
+    }
+  }
+
+  /** The planned route: a line, noisy steps ringed, exposed steps marked, cost at the end. */
+  drawPlan(ctx, plan, tc, ts, t) {
+    if (!plan.steps.length) return;
+    const pts = [tc(plan.from), ...plan.steps.map((s) => tc(s.tile))];
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (let k = 1; k < pts.length; k++) {
+      const st = plan.steps[k - 1];
+      ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineWidth = Math.max(3, ts * 0.22);
+      ctx.beginPath(); ctx.moveTo(...pts[k - 1]); ctx.lineTo(...pts[k]); ctx.stroke();
+      ctx.strokeStyle = st.ok ? 'rgba(243,216,146,0.95)' : 'rgba(224,87,79,0.95)'; ctx.lineWidth = Math.max(2, ts * 0.12);
+      if (!st.ok) ctx.setLineDash([ts * 0.2, ts * 0.15]);
+      ctx.beginPath(); ctx.moveTo(...pts[k - 1]); ctx.lineTo(...pts[k]); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    plan.steps.forEach((st, k) => {
+      const [x, y] = pts[k + 1];
+      if (st.noisy) {
+        const q = ((t / 700) + k * 0.13) % 1;
+        ctx.strokeStyle = `rgba(224,87,79,${0.9 * (1 - q)})`; ctx.lineWidth = Math.max(1, ts * 0.05);
+        ctx.beginPath(); ctx.arc(x, y, ts * (0.2 + q * 0.35), 0, 6.3); ctx.stroke();
+      }
+      if (st.exposed) { ctx.fillStyle = 'rgba(255,240,200,0.95)'; ctx.beginPath(); ctx.ellipse(x, y, ts * 0.16, ts * 0.09, 0, 0, 6.3); ctx.fill(); ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(x, y, ts * 0.05, 0, 6.3); ctx.fill(); }
+    });
+    const last = plan.steps.at(-1), [ex, ey] = pts.at(-1);
+    ctx.fillStyle = last.ok ? '#f3d892' : '#e0574f';
+    ctx.beginPath(); ctx.arc(ex, ey, ts * 0.3, 0, 6.3); ctx.fill();
+    ctx.fillStyle = '#14100a'; ctx.font = `800 ${Math.max(9, ts * 0.32)}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(`${last.cost}`, ex, ey + 1);
+    ctx.restore();
   }
 
   drawFeatures(ctx, view, role, ox, oy, ts, t) {
@@ -471,10 +633,13 @@ export class Renderer {
   }
 
   drawRain(ctx, t) {
-    if (this.rain.length === 0) for (let k = 0; k < 110; k++) this.rain.push({ x: Math.random(), y: Math.random(), v: 0.6 + Math.random() * 0.8 });
-    ctx.strokeStyle = 'rgba(170,190,215,0.13)'; ctx.lineWidth = 1;
+    if (this.rain.length === 0) for (let k = 0; k < 150; k++) this.rain.push({ x: Math.random(), y: Math.random(), v: 0.6 + Math.random() * 0.8 });
+    this.rainNow += (this.rainLevel - this.rainNow) * 0.02;
+    const n = Math.round(this.rain.length * this.rainNow);
+    if (n <= 0) return;
+    ctx.strokeStyle = `rgba(170,190,215,${0.08 + 0.08 * this.rainNow})`; ctx.lineWidth = 1;
     ctx.beginPath();
-    for (const d of this.rain) {
+    for (const d of this.rain.slice(0, n)) {
       const y = ((d.y + (t / 1000) * d.v) % 1) * this.vh;
       const x = ((d.x + (t / 9000) * d.v) % 1) * this.vw;
       ctx.moveTo(x, y); ctx.lineTo(x - 3, y + 12 * d.v);

@@ -136,7 +136,7 @@ function isExitTile(game, i) {
   return false;
 }
 
-function stepIsNoisy(game, p, i) {
+export function stepIsNoisy(game, p, i) {
   const surf = game.map.surf[i];
   if (p.gait === 'run' || p.sprinting) return true;
   if (p.gait === 'sneak') return LOUD_EVEN_SNEAKING.has(surf);

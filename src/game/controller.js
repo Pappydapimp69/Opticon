@@ -1,7 +1,7 @@
 // Glue between rules, views, AI, presentation cues and the pass-and-play gate.
 // Display reads only viewFor(role). Engine calls (act, stepCost) are made on
 // behalf of the seat that canAct, which is the input-authority check.
-import { createGame, act, snapshot, restore, stepCost, skillRegion } from '../core/rules.js';
+import { createGame, act, snapshot, restore, stepCost, skillRegion, stepIsNoisy, tileVisible } from '../core/rules.js';
 import { viewFor, canAct } from '../core/view.js';
 import { T, DIRS, ARCHETYPES, BANDS } from '../core/constants.js';
 import { xy, idx, inBounds, sectorOf, octantOf, angleOf, sectorLabel } from '../core/geometry.js';
@@ -36,7 +36,7 @@ export class Controller {
     this.busyUntil = 0;
     this.seen = {}; // per role: what this viewer has already been shown
     this.turnSnap = null; this.turnActions = []; this.turnKey = '';
-    this.ui = { mode: 'idle', cursor: -1, skill: null, band: 1, side: 1, preview: null, msg: '', msgErr: false, armedEnd: 0, clueSel: null };
+    this.ui = { plan: [], mode: 'idle', cursor: -1, skill: null, band: 1, side: 1, preview: null, msg: '', msgErr: false, armedEnd: 0, clueSel: null };
     this.prevView = null;
     this.stats = { fallbacks: 0 };
     this.refresh(true);
@@ -150,7 +150,7 @@ export class Controller {
     this.turnKey = key;
     this.turnSnap = s.phase === 'prisoners' && this.humanPids.has(this.currentPid()) ? snapshot(this.game) : null;
     this.turnActions = [];
-    this.ui.mode = 'idle'; this.ui.skill = null; this.ui.preview = null; this.ui.cursor = -1; this.ui.armedEnd = 0;
+    this.ui.mode = 'idle'; this.ui.skill = null; this.ui.preview = null; this.ui.cursor = -1; this.ui.armedEnd = 0; this.ui.plan = [];
     if (s.phase === 'prisoners' && this.humanPids.has(this.currentPid())) this.ui.cursor = s.prisoners[s.turn].tile;
     if (s.phase === 'watcher' && this.watcherHuman) this.ui.cursor = -1;
     if (s.phase !== 'over' && this.actorIsHuman()) this.hooks.onCue({ type: 'yourTurn', side: this.actorSide(), pid: this.currentPid() });
@@ -232,6 +232,64 @@ export class Controller {
       if (!r.ok || r.turnEnded) break;
     }
     this.ui.preview = null;
+  }
+
+  // ---------- planned movement: nothing moves or spends points until committed ----------
+  /** The current plan as drawable, costed steps. */
+  planView() {
+    const p = this.me();
+    if (!p || !this.ui.plan.length) return null;
+    const { map, s } = this.game;
+    let cost = 0;
+    const steps = this.ui.plan.map((tile) => {
+      cost += stepCost(this.game, p, tile);
+      const door = s.doors[tile];
+      const noisy = stepIsNoisy(this.game, p, tile) || (door && !door.open && p.gait !== 'sneak');
+      return { tile, cost, ok: cost <= p.mp, noisy, exposed: tileVisible(this.game, tile) && !map.roof[tile] };
+    });
+    return { from: p.tile, steps, total: cost, mp: p.mp };
+  }
+  planEnd() { const p = this.me(); return this.ui.plan.length ? this.ui.plan.at(-1) : p ? p.tile : -1; }
+  /** Extend the route one tile; stepping back onto the previous tile removes the last step. */
+  planAdd(dir) {
+    const p = this.me();
+    if (!p) return false;
+    const from = this.planEnd();
+    const [x, y] = xy(from), [dx, dy] = DIRS[dir];
+    if (!inBounds(x + dx, y + dy)) return false;
+    const to = idx(x + dx, y + dy);
+    const prev = this.ui.plan.length >= 2 ? this.ui.plan.at(-2) : p.tile;
+    if (this.ui.plan.length && to === prev) { this.ui.plan.pop(); this.say(''); return true; }
+    if (this.ui.plan.includes(to) || to === p.tile) { this.say('Your route already crosses that tile.', true); return false; }
+    if (this.game.s.prisoners.some((q) => q.status === 'free' && q !== p && q.tile === to)) { this.say('Someone is already there.', true); return false; }
+    const c = stepCost(this.game, p, to);
+    if (!Number.isFinite(c)) { const d = this.game.s.doors[to]; this.say(d?.locked ? 'Locked.' : d && d.sealedUntil >= this.game.s.round ? 'Sealed by Lockdown.' : 'Blocked.', true); return false; }
+    const pv = this.planView();
+    const total = (pv ? pv.total : 0) + c;
+    if (total > p.mp) { this.say(`Not enough movement (${total} needed, ${p.mp} left).`, true); return false; }
+    this.ui.plan.push(to);
+    this.say('');
+    return true;
+  }
+  /** Plan the cheapest route to a tile (steps beyond this turn's movement show red). */
+  planTo(goal) {
+    const path = this.pathTo(goal);
+    if (!path || !path.length) { this.say(goal === this.me()?.tile ? 'That is where you stand.' : 'No way there.', true); return false; }
+    this.ui.plan = path.map((s) => s.tile);
+    const pv = this.planView();
+    this.say(pv.total <= pv.mp ? `Route costs ${pv.total} of ${pv.mp}. Confirm to move.` : `Too far this turn (${pv.total}). Confirm moves you as far as ${pv.mp} allows.`);
+    return true;
+  }
+  clearPlan() { this.ui.plan = []; this.say(''); }
+  /** Walk the route. Stops at the first refusal, an escape, or the end of affordable steps. */
+  commitPlan() {
+    const pv = this.planView();
+    if (!pv) return false;
+    const steps = pv.steps.filter((s) => s.ok);
+    this.ui.plan = [];
+    if (!steps.length) { this.say('Not enough movement for that route.', true); return false; }
+    this.walk(steps);
+    return true;
   }
 
   /** Context interactions around the current prisoner. */

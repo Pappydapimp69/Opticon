@@ -113,6 +113,7 @@ body.landscape #hud .panel { border-top: none; border-left: 1px solid var(--line
 .meter i { width: calc(13px * var(--u)); height: calc(13px * var(--u)); border-radius: 3px; background: rgba(255,255,255,.08); }
 .meter i.on { background: var(--danger); box-shadow: 0 0 6px rgba(224,87,79,.6); }
 .meter.mp i.on { background: var(--gold); box-shadow: none; }
+.meter.mp i.plan { background: transparent; outline: 2px solid var(--gold); outline-offset: -2px; }
 .badge { padding: 2px 8px; border-radius: 999px; font-size: calc(12px * var(--u)); border: 1px solid currentColor; }
 .badge.hunted { color: var(--danger); animation: pulse 1s infinite; }
 .badge.panic { color: #ffb4ae; background: rgba(224,87,79,.2); }
@@ -162,3 +163,11 @@ body.landscape #hud .panel { border-top: none; border-left: 1px solid var(--line
 .legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: calc(12px * var(--u)); color: var(--dim); }
 @media (prefers-reduced-motion: reduce) { .badge.hunted, .toast { animation: none; } }
 body.reduced .badge.hunted { animation: none; }
+
+.popover { position: absolute; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: rgba(3,4,6,.72);
+  padding: calc(16px + var(--sat)) calc(16px + var(--sar)) calc(16px + var(--sab)) calc(16px + var(--sal)); }
+.pop-card { width: min(92vw, calc(420px * var(--u))); }
+.pop-card h3 { font-family: var(--serif); color: var(--gold-hi); margin: 0 0 6px; font-weight: 600; }
+.pop-card p { margin: 8px 0; }
+.btn.info { min-width: max(40px, calc(36px * var(--u))); padding: 0; font-weight: 800; color: var(--gold-hi); border-radius: 999px; }
+.seat .row { gap: 6px; }

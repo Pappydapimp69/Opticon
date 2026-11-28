@@ -163,6 +163,50 @@ for (const [w, h] of VIEWPORTS) {
   await ctx.close();
 }
 
+// 6. Owner requests: dark map, large tiles, skill pop-ups, routes that cost nothing until confirmed.
+{
+  const { page, ctx, errors } = await open({ width: 390, height: 844 });
+  await page.keyboard.press('Enter'); await page.waitForTimeout(400);
+  await page.click('[data-go="solo-prisoners"]');
+  await page.click('[data-act="info"][data-k="0"]');
+  await page.waitForTimeout(150);
+  const pop = await page.evaluate(() => document.querySelector('.popover')?.textContent || '');
+  check(/Hold Still/.test(pop) && /casts treat you as covered/.test(pop), 'setup: the ? button pops up what the skill does');
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/skill-popup.png` });
+  await page.keyboard.press('Escape'); await page.waitForTimeout(150);
+  const after = await page.evaluate(() => ({ pop: !!document.querySelector('.popover'), screen: document.querySelector('[data-screen]')?.dataset.screen }));
+  check(!after.pop && after.screen === 'setup', `Esc closes the pop-up and stays on setup (${JSON.stringify(after)})`);
+  for (let k = 0; k < 3; k++) await page.click('[data-act="fewer"]');
+  await page.click('[data-act="start"]');
+  await page.waitForFunction(() => window.__opticon.ctrl);
+  await page.waitForTimeout(1500);
+  const ts = await page.evaluate(() => window.__opticon.renderer.ts());
+  check(ts >= 36, `tiles are large on a phone (${ts.toFixed(1)}px)`);
+  const lum = await page.evaluate(() => {
+    const c = document.getElementById('board'), g = c.getContext('2d');
+    const r = document.getElementById('board-area').getBoundingClientRect(), d = window.devicePixelRatio || 1;
+    const img = g.getImageData(Math.round(r.left * d), Math.round(r.top * d), Math.round(r.width * d), Math.round(r.height * d)).data;
+    let sum = 0, n = 0; for (let i = 0; i < img.length; i += 64) { sum += 0.2126 * img[i] + 0.7152 * img[i + 1] + 0.0722 * img[i + 2]; n++; }
+    return sum / n;
+  });
+  check(lum < 45, `the map is mostly dark (mean brightness ${lum.toFixed(1)} of 255)`);
+  const before = await page.evaluate(() => { const p = window.__opticon.ctrl.me(); return { tile: p.tile, mp: p.mp }; });
+  let planned = 0;
+  for (const key of ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft']) {
+    await page.keyboard.press(key); await page.waitForTimeout(60);
+    planned = await page.evaluate(() => window.__opticon.ctrl.ui.plan.length);
+    if (planned) break;
+  }
+  const mid = await page.evaluate(() => { const p = window.__opticon.ctrl.me(); return { tile: p.tile, mp: p.mp, plan: window.__opticon.ctrl.ui.plan.length, btn: !!document.querySelector('[data-act="move"]') }; });
+  check(mid.plan === 1 && mid.tile === before.tile && mid.mp === before.mp && mid.btn, `an arrow draws a route without moving or spending (${JSON.stringify(mid)})`);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/route.png` });
+  await page.click('[data-act="move"]'); await page.waitForTimeout(200);
+  const done = await page.evaluate(() => { const p = window.__opticon.ctrl.me(); return { tile: p.tile, mp: p.mp, plan: window.__opticon.ctrl.ui.plan.length }; });
+  check(done.tile !== before.tile && done.mp < before.mp && done.plan === 0, `Move walks the route and only then spends movement (${JSON.stringify(done)})`);
+  check(errors.length === 0, `owner requests: no console errors ${errors.join(' | ')}`);
+  await ctx.close();
+}
+
 await browser.close();
 server.close();
 console.log(failures ? `\n${failures} check(s) failed` : '\nall UI checks passed');

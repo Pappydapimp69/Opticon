@@ -10,11 +10,13 @@ import {
 } from './belief.js';
 
 export const PRISONER_DIFFICULTY = {
-  //  risk: weight on being seen; trust: P(a visible cast was real);
-  //  horizon: furthest item worth a detour; stallK: rounds without a new best before taking more risk
-  easy: { risk: 0.5, trust: 0.75, noiseW: 0.5, horizon: 8, stallK: 4, jitter: 2.0, decoy: 0.5 },
-  medium: { risk: 1.0, trust: 0.55, noiseW: 1.0, horizon: 14, stallK: 3, jitter: 0.6, decoy: 1 },
-  hard: { risk: 1.25, trust: 0.45, noiseW: 1.2, horizon: 22, stallK: 3, jitter: 0.1, decoy: 1 },
+  //  risk: weight on being seen (paranoia); trust: P(a visible cast was real), so
+  //  a trusting prisoner is steered by bluffs; horizon: furthest item worth a detour;
+  //  stallK: rounds without a new best before taking more risk; jitter: planning noise.
+  //  Boldness is strong in this ruleset, so weaker levels are more paranoid.
+  easy: { risk: 2.6, trust: 0.85, noiseW: 0.6, horizon: 8, stallK: 6, jitter: 2.0, decoy: 0.5 },
+  medium: { risk: 2.0, trust: 0.7, noiseW: 1.0, horizon: 14, stallK: 5, jitter: 0.6, decoy: 1 },
+  hard: { risk: 1.2, trust: 0.5, noiseW: 1.2, horizon: 22, stallK: 3, jitter: 0.1, decoy: 1 },
 };
 
 const W_SPOT = 10;   // cost (in movement points) of being Spotted
