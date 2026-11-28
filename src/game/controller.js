@@ -3,7 +3,7 @@
 // behalf of the seat that canAct, which is the input-authority check.
 import { createGame, act, snapshot, restore, stepCost, skillRegion, stepIsNoisy, tileVisible } from '../core/rules.js';
 import { viewFor, canAct } from '../core/view.js';
-import { T, DIRS, ARCHETYPES, BANDS } from '../core/constants.js';
+import { T, DIRS, ARCHETYPES, CENTER } from '../core/constants.js';
 import { xy, idx, inBounds, sectorOf, octantOf, angleOf, sectorLabel } from '../core/geometry.js';
 import { neighbours4 } from '../core/mapgen.js';
 
@@ -36,7 +36,7 @@ export class Controller {
     this.busyUntil = 0;
     this.seen = {}; // per role: what this viewer has already been shown
     this.turnSnap = null; this.turnActions = []; this.turnKey = '';
-    this.ui = { plan: [], mode: 'idle', cursor: -1, skill: null, band: 1, side: 1, preview: null, msg: '', msgErr: false, armedEnd: 0, clueSel: null };
+    this.ui = { plan: [], mode: 'idle', cursor: -1, skill: null, side: 1, preview: null, msg: '', msgErr: false, armedEnd: 0, clueSel: null };
     this.prevView = null;
     this.stats = { fallbacks: 0 };
     this.refresh(true);
@@ -112,7 +112,7 @@ export class Controller {
       if (fresh.length) cues.push({ type: 'clues', clues: fresh, replay: initial });
     }
     if (v.sightings.length > seen.sightings) {
-      for (const s of v.sightings.slice(seen.sightings)) cues.push({ type: s.kind, pid: s.pid, tile: s.tile, replay: initial });
+      for (const s of v.sightings.slice(seen.sightings)) cues.push({ type: s.kind, pid: s.pid, tile: s.tile, replay: initial, mine: this.humanPids.has(s.pid) && role === 'prisoners' });
       seen.sightings = v.sightings.length;
     }
     if (prev) {
@@ -132,6 +132,9 @@ export class Controller {
       for (const k of Object.keys(v.windows)) if (!prev.windows[k]) cues.push({ type: 'smash', tile: +k });
       if (v.announcements.length > prev.announcements.length) cues.push({ type: 'voice', sector: v.announcements.at(-1).sector });
       if ((v.effects || []).some((e) => e.kind === 'floodlight') && !(prev.effects || []).some((e) => e.kind === 'floodlight' && e.from === v.effects.find((x) => x.kind === 'floodlight').from)) cues.push({ type: 'floodlight' });
+      const alarmOn = (x) => (x.effects || []).some((e) => e.kind === 'alarm' && e.until >= x.round);
+      if (alarmOn(v) && !alarmOn(prev)) cues.push({ type: 'alarm' });
+      if (!alarmOn(v) && alarmOn(prev)) cues.push({ type: 'alarmEnd' });
       if (prev.phase !== v.phase) cues.push({ type: 'phase', phase: v.phase });
       if (prev.round !== v.round) cues.push({ type: 'round', round: v.round });
       if (v.phase === 'over' && prev.phase !== 'over') cues.push({ type: 'over', winner: v.winner });
@@ -413,10 +416,9 @@ export class Controller {
     const w = v.watcher;
     const sk = this.ui.skill;
     const deg = (w.committed ? w.heading : w.pending) * 45;
-    const out = { wedge: { deg, band: null, dash: !w.committed } };
-    if (!w.committed) { out.wedge.band = this.ui.band; return out; }
-    if (sk === 'gaze') out.wedge.band = this.ui.band;
-    if (sk === 'feint') out.feint = { deg: deg + 45 * this.ui.side, band: this.ui.band };
+    const out = { wedge: { deg, dash: !w.committed || sk !== 'gaze' } };
+    if (!w.committed) return out;
+    if (sk === 'feint') out.feint = { deg: deg + 45 * this.ui.side };
     if (['voice', 'floodlight', 'echo', 'lockdown'].includes(sk) && this.ui.cursor >= 0) {
       out.region = skillRegion(this.game, sk, this.skillParams());
       out.regionColor = sk === 'lockdown' ? 'rgba(224,87,79,0.18)' : sk === 'echo' ? 'rgba(121,172,208,0.2)' : 'rgba(243,216,146,0.18)';
@@ -425,8 +427,8 @@ export class Controller {
   }
   skillParams() {
     const sk = this.ui.skill;
-    if (sk === 'gaze') return { band: this.ui.band };
-    if (sk === 'feint') return { band: this.ui.band, side: this.ui.side };
+    if (sk === 'gaze' || sk === 'alarm') return {};
+    if (sk === 'feint') return { side: this.ui.side };
     const [x, y] = xy(Math.max(0, this.ui.cursor));
     if (sk === 'voice' || sk === 'floodlight') return { sector: sectorOf(x, y) };
     if (sk === 'echo' || sk === 'lockdown') return { octant: octantOf(x, y) };
@@ -436,14 +438,15 @@ export class Controller {
     const v = this.prevView;
     const h = v?.watcher?.heading ?? 0;
     const a = (h * 45 * Math.PI) / 180, r = 11;
-    return idx(Math.round(16 + Math.sin(a) * r), Math.round(16 - Math.cos(a) * r));
+    return idx(Math.round(CENTER + Math.sin(a) * r), Math.round(CENTER - Math.cos(a) * r));
   }
   targetLabel() {
     const sk = this.ui.skill;
     if (!sk) return '';
     const p = this.skillParams();
-    if (sk === 'gaze') return `${BANDS[p.band].label} band`;
-    if (sk === 'feint') return `${BANDS[p.band].label} band, ${p.side > 0 ? 'right' : 'left'} of heading`;
+    if (sk === 'gaze') return 'one beam through every ring';
+    if (sk === 'alarm') return 'sirens for the next 2 rounds';
+    if (sk === 'feint') return `45° ${p.side > 0 ? 'right' : 'left'} of your heading`;
     if (p.sector !== undefined) return `sector ${sectorLabel(p.sector)}`;
     if (p.octant !== undefined) return `octant ${['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][p.octant]}`;
     return '';

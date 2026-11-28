@@ -1,5 +1,5 @@
 // In-game HUD (DOM). Rebuilt from the controller's current view on each change.
-import { ARCHETYPES, ITEMS, BANDS, OCTANTS } from '../core/constants.js';
+import { ARCHETYPES, ITEMS, OCTANTS, RINGS } from '../core/constants.js';
 import { sectorLabel } from '../core/geometry.js';
 import { SURFACE_GLYPH, SURFACE_NAME } from '../render/art.js';
 import { skyFor } from '../game/weather.js';
@@ -46,6 +46,12 @@ export function updateHud(hud, ctrl) {
   escEl.title = `${escaped} escaped; ${v.need} must escape to win`;
 
   const left = hud.querySelector('.left'), panel = hud.querySelector('.panel');
+  const al = (v.effects || []).find((e) => e.kind === 'alarm' && e.until >= v.round);
+  let banner = hud.querySelector('.alarm-banner');
+  if (al) {
+    if (!banner) { banner = document.createElement('div'); banner.className = 'alarm-banner'; hud.appendChild(banner); }
+    banner.textContent = al.from > v.round ? `SIRENS: from round ${al.from}, every gaze captures` : `SIRENS: every gaze captures (to round ${al.until})`;
+  } else if (banner) banner.remove();
   if (role === 'watcher') {
     const clues = clueLane(v, ctrl);
     left.innerHTML = clues;
@@ -122,13 +128,12 @@ function watcherPanel(v, ctrl) {
     return `<div class="msg">Listening… ${turnP ? `${turnP.name} is moving.` : ''}</div>${hintLine(ctrl)}`;
   }
   if (!w.committed) {
-    const bands = BANDS.map((b, k) => `<button class="btn small ${ctrl.ui.band === k ? 'on' : ''}" data-act="band" data-arg="${k}">${b.label}</button>`).join('');
     return `
       <div class="label">Heading ${['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][w.pending]} — you may turn up to 90°</div>
       <div class="row"><button class="btn" data-act="rotate" data-arg="-1">${g('LB', 'Q')} ⟲ 45°</button>
         <button class="btn primary" data-act="commit">${g('A', 'Enter')} Commit</button>
         <button class="btn" data-act="rotate" data-arg="1">⟳ 45° ${g('RB', 'E')}</button></div>
-      <div class="row"><span class="label">Preview depth</span>${bands}</div>
+      <div class="status">Your beam reaches every ring: ${RINGS.map((r) => `${r.id} ${r.width}°`).join(' · ')}</div>
       <div class="msg ${ctrl.ui.msgErr ? 'err' : ''}">${esc(ctrl.ui.msg || '')}</div>${hintLine(ctrl)}`;
   }
   const list = Object.values(w.skills).map((s, k) => {
@@ -140,12 +145,9 @@ function watcherPanel(v, ctrl) {
   const sk = ctrl.ui.skill;
   if (sk) {
     const def = w.skills[sk];
-    if (sk === 'gaze' || sk === 'feint') {
-      opts += `<div class="row"><span class="label">Depth ${g('LT/RT', '[ ]')}</span>${BANDS.map((b, k) => `<button class="btn small ${ctrl.ui.band === k ? 'on' : ''}" data-act="band" data-arg="${k}">${b.label}</button>`).join('')}</div>`;
-    }
     if (sk === 'feint') opts += `<div class="row"><span class="label">Side ${g('◀▶', '')}</span><button class="btn small ${ctrl.ui.side < 0 ? 'on' : ''}" data-act="side" data-arg="-1">45° left</button><button class="btn small ${ctrl.ui.side > 0 ? 'on' : ''}" data-act="side" data-arg="1">45° right</button></div>`;
     if (['voice', 'floodlight', 'echo', 'lockdown'].includes(sk)) opts += `<div class="msg">Tap the board or move the cursor to aim: ${esc(ctrl.targetLabel())}</div>`;
-    opts = `<div class="msg">${esc(def.desc)}</div>${opts}<div class="row"><button class="btn primary" data-act="cast">${g('A', 'Enter')} ${sk === 'feint' ? 'Cast Feint' : sk === 'gaze' ? 'Cast Gaze' : `Use ${esc(def.name)}`}</button><button class="btn" data-act="cancel">${g('B', 'Esc')} Back</button></div>`;
+    opts = `<div class="msg">${esc(def.desc)}</div>${opts}<div class="row"><button class="btn primary" data-act="cast">${g('A', 'Enter')} ${sk === 'feint' ? 'Cast Feint' : sk === 'gaze' ? 'Cast Gaze' : sk === 'alarm' ? 'Sound the Alarm' : `Use ${esc(def.name)}`}</button><button class="btn" data-act="cancel">${g('B', 'Esc')} Back</button></div>`;
   }
   return `<div class="label">Committed: ${['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][w.heading]}. One skill ${g('X / ▲▼', '1–6')}</div>
     <div class="actions">${list}<button class="btn" data-act="pass">${g('RT', 'T')} Pass</button></div>${opts}

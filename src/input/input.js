@@ -41,7 +41,7 @@ export function attachInput(canvas) {
     emit('any');
     if (held.has(e.code)) { e.preventDefault(); return; } // ignore auto-repeat
     held.add(e.code);
-    if (/^Digit[1-6]$/.test(e.code)) { emit('slot', +e.code.slice(5) - 1); e.preventDefault(); return; }
+    if (/^Digit[1-7]$/.test(e.code)) { emit('slot', +e.code.slice(5) - 1); e.preventDefault(); return; }
     const name = KEYMAP[e.code];
     if (name) {
       e.preventDefault();

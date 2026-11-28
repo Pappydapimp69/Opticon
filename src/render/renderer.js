@@ -1,10 +1,11 @@
 // Board renderer. Draws only from a role's view (never game.s).
-import { T, SIZE, CENTER, BANDS, OCTANTS, RING_NAMES } from '../core/constants.js';
-import { xy, idx, visibleFromTower, sectorOf } from '../core/geometry.js';
+import { T, SIZE, CENTER, RINGS, OCTANTS, RING_NAMES } from '../core/constants.js';
+import { xy, idx, visibleFromTower, sectorOf, beamHalf } from '../core/geometry.js';
 import { drawFloor, drawBlock, drawBars, drawPadlock, drawItem, drawFigure, PALETTE, rnd, SURFACE_GLYPH } from './art.js';
 
 const TEX = 36; // static-layer pixels per tile (before DPR)
-const RING_R = [2.5, 6.5, 10, 13, 16.6];
+const RING_R = [RINGS[0].r0, ...RINGS.slice(0, -1).map((r) => r.r1), 24.9]; // drawn ring edges
+const EDGE = RING_R.at(-1);
 const deg2rad = (d) => (d * Math.PI) / 180;
 
 export class Renderer {
@@ -122,7 +123,7 @@ export class Renderer {
       else if (t === T.CRATE) drawBlock(g, x * s, y * s, s, 1, i, 'crate');
     }
     // the tower
-    const cx = (CENTER + 0.5) * s, cy = (CENTER + 0.5) * s, r = 2.4 * s;
+    const cx = (CENTER + 0.5) * s, cy = (CENTER + 0.5) * s, r = 2.9 * s;
     const tg = g.createRadialGradient(cx - r * 0.3, cy - r * 0.4, r * 0.2, cx, cy, r);
     tg.addColorStop(0, '#4a4641'); tg.addColorStop(1, '#1b1a18');
     g.fillStyle = 'rgba(0,0,0,0.5)'; g.beginPath(); g.arc(cx + s * 0.3, cy + s * 0.5, r * 1.05, 0, 6.3); g.fill();
@@ -162,13 +163,21 @@ export class Renderer {
     const map = view.map;
     this.buildStatic(map, role === 'watcher' ? 'watcher' : 'prisoners');
     this.stepCamera();
+    let sx = 0, sy = 0;
+    if (this.shakeAt) {
+      const dt = t - this.shakeAt.t0;
+      if (dt < 450) { const a = (1 - dt / 450) * 14 * this.shakeAt.power; sx = Math.sin(dt / 17) * a; sy = Math.cos(dt / 23) * a; }
+      else this.shakeAt = null;
+    }
+    this.panX += sx; this.panY += sy;
     const { ox, oy, ts } = this.origin();
+    this.panX -= sx; this.panY -= sy;
     const P = (tx, ty) => [ox + tx * ts, oy + ty * ts];
     const tc = (i) => { const [x, y] = xy(i); return [ox + (x + 0.5) * ts, oy + (y + 0.5) * ts]; };
     const [tcx, tcy] = P(CENTER + 0.5, CENTER + 0.5);
 
     // soft ambient glow from the tower behind everything
-    const amb = ctx.createRadialGradient(tcx, tcy, ts * 2, tcx, tcy, ts * 19);
+    const amb = ctx.createRadialGradient(tcx, tcy, ts * 3, tcx, tcy, ts * 28);
     amb.addColorStop(0, 'rgba(60,48,28,0.55)'); amb.addColorStop(1, 'rgba(5,7,10,0)');
     ctx.fillStyle = amb; ctx.fillRect(0, 0, this.vw, this.vh);
 
@@ -213,10 +222,10 @@ export class Renderer {
     if (role === 'watcher') this.drawWatcherIntel(ctx, view, ui, tc, ts, t);
 
     // the eye's wedge preview (watcher only) and cast animations
-    if (role === 'watcher' && ui.wedge) this.drawWedge(ctx, tcx, tcy, ts, ui.wedge.deg, ui.wedge.band, 'rgba(243,216,146,0.10)', 'rgba(243,216,146,0.55)', ui.wedge.dash);
-    if (role === 'watcher' && ui.feint) this.drawWedge(ctx, tcx, tcy, ts, ui.feint.deg, ui.feint.band, 'rgba(121,172,208,0.12)', 'rgba(121,172,208,0.7)', true);
+    if (role === 'watcher' && ui.wedge) this.drawWedge(ctx, tcx, tcy, ts, ui.wedge.deg, 'rgba(243,216,146,0.10)', 'rgba(243,216,146,0.55)', ui.wedge.dash);
+    if (role === 'watcher' && ui.feint) this.drawWedge(ctx, tcx, tcy, ts, ui.feint.deg, 'rgba(121,172,208,0.12)', 'rgba(121,172,208,0.7)', true);
     for (const b of ui.beams || []) this.drawBeam(ctx, tcx, tcy, ts, b, t);
-    if (ui.lastCasts) for (const c of ui.lastCasts) this.drawWedge(ctx, tcx, tcy, ts, c.centerDeg, c.band, 'rgba(255,220,150,0.035)', 'rgba(255,220,150,0.22)', true);
+    if (ui.lastCasts) for (const c of ui.lastCasts) this.drawWedge(ctx, tcx, tcy, ts, c.centerDeg, 'rgba(255,220,150,0.035)', 'rgba(255,220,150,0.22)', true);
 
     this.drawEye(ctx, tcx, tcy, ts, role, view, ui, t);
     if (ui.plan) this.drawPlan(ctx, ui.plan, tc, ts, t);
@@ -243,9 +252,11 @@ export class Renderer {
     const out = [];
     for (const [k, d] of Object.entries(map.doors)) if (d.kind === 'spoke' || d.kind === 'gate') out.push({ tile: +k, r: 2.6 });
     for (let q = 0; q < 8; q++) {
-      const a = deg2rad(22.5 + 45 * q), x = Math.round(16 + Math.sin(a) * 14.2), y = Math.round(16 - Math.cos(a) * 14.2);
-      const i = idx(x, y);
-      if (map.type[i] === T.FLOOR) out.push({ tile: i, r: 2.4 });
+      for (const rr of [16.5, 23.2]) {
+        const a = deg2rad(22.5 + 45 * q + (rr > 20 ? 22.5 : 0)), x = Math.round(CENTER + Math.sin(a) * rr), y = Math.round(CENTER - Math.cos(a) * rr);
+        const i = idx(x, y);
+        if (map.type[i] === T.FLOOR) out.push({ tile: i, r: 2.6 });
+      }
     }
     this.lampKey = map.seed; this.lampList = out;
     return out;
@@ -293,8 +304,7 @@ export class Renderer {
       const k = (t - b.t0) / b.dur;
       if (k <= 0 || k >= 1) continue;
       const fade = k < 0.7 ? Math.min(1, k * 3) : 1 - (k - 0.7) / 0.3;
-      const band = BANDS[b.band];
-      this.annularPath(g, tcx, tcy, ts, b.centerDeg - 45, b.centerDeg + 45, band.r0, Math.min(band.r1, 16.8));
+      this.beamPath(g, tcx, tcy, ts, b.centerDeg, Math.min(1, k * 3));
       g.fillStyle = `rgba(0,0,0,${0.9 * fade})`; g.fill();
     }
     if (ui.plan) for (const st of ui.plan.steps) { const [x, y] = tc(st.tile); hole(x, y, ts * 1.2, 0.6); }
@@ -313,13 +323,14 @@ export class Renderer {
     return Math.min(1, (a + b) * f.power);
   }
   strike(t, power = 1) { this.flash = { t0: t, power }; }
+  shake(t, power = 1) { this.shakeAt = { t0: t, power }; }
 
   /** Light falling in through every window, spreading toward the tower. */
   windowShafts(g, map, tc, ts, fe, mode) {
     for (let i = 0; i < map.type.length; i++) {
       if (map.type[i] !== T.WINDOW && map.type[i] !== T.GATE) continue;
       const [wx, wy] = tc(i);
-      const [cx, cy] = tc(16 * 33 + 16);
+      const [cx, cy] = tc(CENTER * SIZE + CENTER);
       let dx = cx - wx, dy = cy - wy; const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
       const px = -dy, py = dx, L = ts * (map.perimWindows.includes(i) ? 7.5 : 5), w0 = ts * 0.45, w1 = ts * 1.8;
       g.beginPath();
@@ -535,13 +546,20 @@ export class Renderer {
     ctx.arc(cx, cy, r0 * ts, c1, c0, true);
     ctx.closePath();
   }
-  drawWedge(ctx, cx, cy, ts, deg, band, fill, stroke, dash) {
-    const b = band === null || band === undefined ? { r0: 2.4, r1: 16.8 } : BANDS[band];
-    if (band !== null && band !== undefined) {
-      this.annularPath(ctx, cx, cy, ts, deg - 45, deg + 45, 2.4, 16.8);
-      ctx.fillStyle = fill.replace(/[\d.]+\)$/, (m) => `${parseFloat(m) * 0.4})`); ctx.fill();
+  /** The tapered beam: one stepped arc per ring, 90/80/70/60/45 degrees wide (scaled by `grow`). */
+  beamPath(ctx, cx, cy, ts, deg, grow = 1) {
+    ctx.beginPath();
+    for (let k = 0; k < RINGS.length; k++) {
+      const half = beamHalf(k) * grow, r0 = RING_R[k], r1 = RING_R[k + 1];
+      const c0 = deg2rad(deg - half - 90), c1 = deg2rad(deg + half - 90);
+      ctx.moveTo(cx + Math.cos(c0) * r0 * ts, cy + Math.sin(c0) * r0 * ts);
+      ctx.arc(cx, cy, r1 * ts, c0, c1);
+      ctx.arc(cx, cy, r0 * ts, c1, c0, true);
+      ctx.closePath();
     }
-    this.annularPath(ctx, cx, cy, ts, deg - 45, deg + 45, b.r0, Math.min(b.r1, 16.8));
+  }
+  drawWedge(ctx, cx, cy, ts, deg, fill, stroke, dash) {
+    this.beamPath(ctx, cx, cy, ts, deg);
     ctx.fillStyle = fill; ctx.fill();
     ctx.save(); if (dash) ctx.setLineDash([ts * 0.4, ts * 0.3]);
     ctx.strokeStyle = stroke; ctx.lineWidth = Math.max(1, ts * 0.07); ctx.stroke(); ctx.restore();
@@ -550,20 +568,16 @@ export class Renderer {
     const k = Math.max(0, Math.min(1, (t - b.t0) / b.dur));
     if (k <= 0 || k >= 1) return;
     const grow = Math.min(1, k * 3), fade = k < 0.7 ? 1 : 1 - (k - 0.7) / 0.3;
-    const band = BANDS[b.band];
-    const half = 45 * grow;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    const g = ctx.createRadialGradient(cx, cy, band.r0 * ts * 0.8, cx, cy, Math.min(band.r1, 16.8) * ts);
+    const g = ctx.createRadialGradient(cx, cy, RING_R[0] * ts, cx, cy, EDGE * ts);
     g.addColorStop(0, `rgba(255,232,170,${0.42 * fade})`); g.addColorStop(1, `rgba(255,214,140,${0.12 * fade})`);
-    this.annularPath(ctx, cx, cy, ts, b.centerDeg - half, b.centerDeg + half, 2.4, Math.min(band.r1, 16.8));
-    ctx.fillStyle = `rgba(255,232,170,${0.05 * fade})`; ctx.fill();
-    this.annularPath(ctx, cx, cy, ts, b.centerDeg - half, b.centerDeg + half, band.r0, Math.min(band.r1, 16.8));
+    this.beamPath(ctx, cx, cy, ts, b.centerDeg, grow);
     ctx.fillStyle = g; ctx.fill();
-    // dust motes in the beam
-    for (let q = 0; q < 26; q++) {
-      const a = b.centerDeg + (rnd(q, b.seed || 1) - 0.5) * 2 * half;
-      const r = band.r0 + rnd(q, 7 + (b.seed || 1)) * (Math.min(band.r1, 16.8) - band.r0);
+    for (let q = 0; q < 40; q++) {
+      const r = RING_R[0] + rnd(q, 7 + (b.seed || 1)) * (EDGE - RING_R[0]);
+      const ring = Math.max(0, RING_R.findIndex((x) => x > r) - 1);
+      const a = b.centerDeg + (rnd(q, b.seed || 1) - 0.5) * 2 * beamHalf(ring) * grow;
       const x = cx + Math.sin(deg2rad(a)) * r * ts, y = cy - Math.cos(deg2rad(a)) * r * ts;
       ctx.fillStyle = `rgba(255,240,200,${0.5 * fade * rnd(q, 3)})`; ctx.fillRect(x, y + Math.sin(t / 300 + q) * ts * 0.1, 1.5, 1.5);
     }
@@ -580,7 +594,7 @@ export class Renderer {
     if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = Math.max(1, ts * 0.05); ctx.stroke(); }
   }
   fillOctant(ctx, oct, fill, cx, cy, ts, stroke) {
-    this.annularPath(ctx, cx, cy, ts, oct * 45 - 22.5, oct * 45 + 22.5, 2.5, 16.6);
+    this.annularPath(ctx, cx, cy, ts, oct * 45 - 22.5, oct * 45 + 22.5, RING_R[0], EDGE);
     ctx.fillStyle = fill; ctx.fill();
     if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = Math.max(1, ts * 0.06); ctx.stroke(); }
   }
@@ -683,7 +697,7 @@ export class Renderer {
 
   drawEye(ctx, cx, cy, ts, role, view, ui, t) {
     // The lens glows; prisoners never see which way it faces (shuttered blinds all round).
-    const r = ts * 1.25;
+    const r = ts * 1.6;
     const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 1.8);
     const flicker = 0.85 + 0.15 * Math.sin(t / 700) * Math.sin(t / 1300);
     glow.addColorStop(0, `rgba(255,226,160,${0.55 * flicker})`); glow.addColorStop(1, 'rgba(255,200,120,0)');
@@ -720,10 +734,10 @@ export class Renderer {
     ctx.font = `700 ${Math.max(9, ts * 0.5)}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillStyle = 'rgba(201,165,90,0.7)';
     const labels = ['N', 'E', 'S', 'W'];
-    labels.forEach((l, k) => { const a = deg2rad(k * 90 - 90); ctx.fillText(l, cx + Math.cos(a) * 17.2 * ts, cy + Math.sin(a) * 17.2 * ts); });
+    labels.forEach((l, k) => { const a = deg2rad(k * 90 - 90); ctx.fillText(l, cx + Math.cos(a) * (EDGE + 0.9) * ts, cy + Math.sin(a) * (EDGE + 0.9) * ts); });
     if (role === 'watcher') {
       ctx.font = `600 ${Math.max(8, ts * 0.36)}px system-ui`; ctx.fillStyle = 'rgba(201,165,90,0.45)';
-      for (let ring = 0; ring < 4; ring++) {
+      for (let ring = 0; ring < RINGS.length; ring++) {
         const r = (RING_R[ring] + RING_R[ring + 1]) / 2;
         const a = deg2rad(22.5 - 90 + 2);
         ctx.fillText(RING_NAMES[ring], cx + Math.cos(a) * r * ts, cy + Math.sin(a) * r * ts);

@@ -58,7 +58,7 @@ export function setupScreen(mode, onStart, onBack) {
   function showInfo(k, from) {
     let body;
     if (k < 0) {
-      body = `<h3>The Watcher</h3><p class="status">Each round: turn up to 90°, commit, then use one skill. Skills bank up to 3 charges.</p>
+      body = `<h3>The Watcher</h3><p class="status">Each round: turn up to 90°, commit, then use one skill. Gaze is one beam through all five rings, 90° wide at the cells narrowing to 45° at the outer yard. Skills bank up to 3 charges (Alarm 1).</p>
         ${WATCHER_SKILL_ORDER.map((id) => `<p><b>${WATCHER_SKILLS[id].name}</b> <span class="status">recharge ${WATCHER_SKILLS[id].C}</span><br>${esc(WATCHER_SKILLS[id].desc)}</p>`).join('')}`;
     } else {
       const a = ARCHETYPES[cfg.prisoners[k].archetype], sk = PRISONER_SKILLS[a.skill];
@@ -136,28 +136,29 @@ export function settingsScreen(audio, onBack, onChange) {
 }
 
 const HOWTO = [
-  ['The Opticon', `<p>A round prison with one tower in the middle. From the tower, <b>the Watcher</b> can look anywhere — but only 90° at a time, and the prisoners never know which way.</p>
-    <p><b>Prisoners</b> win if at least half of them escape before <b>dawn</b> (round 20). The Watcher wins otherwise.</p>
-    <p>Exits: the <b>gate</b> (keycard), four <b>outer windows</b> (smash, then climb), the <b>sewer grate</b> (crowbar, 2 turns), the <b>laundry chute</b> (locked).</p>`],
-  ['Moving and noise', `<p>Each prisoner has <b>4 movement</b> a turn. Doors, vents, windows and ducking past crates cost extra. Heavy items and high Dread slow you.</p>
+  ['The Opticon', `<p>Five rings around one tower: the <b>cell block</b>, the <b>workshops</b>, the open <b>inner yard</b>, the roofed <b>guard corridor</b>, and the <b>outer yard</b> against the perimeter wall. You start in your cell and must get through every ring wall.</p>
+    <p>From the tower, <b>the Watcher</b> can look anywhere, but the prisoners never know where it is looking.</p>
+    <p><b>Prisoners</b> win if at least half of them escape before <b>dawn</b>. Exits: the <b>gate</b> (keycard), four <b>outer windows</b> (smash, then climb), the <b>sewer grate</b> (crowbar, 2 turns), and the <b>laundry chute</b> in the guard corridor (locked).</p>`],
+  ['Moving and noise', `<p>Each prisoner has <b>4 movement</b> a turn. Draw a route with taps or arrows; nothing is spent until you press <b>Move</b>. Doors, vents, windows and ducking past crates cost extra. Heavy items and high Dread slow you.</p>
     <p><b>Sneak</b> costs double and is quiet except on grates and glass. <b>Walk</b> is loud on grates, gravel, puddles and glass. <b>Run</b> gives +2 movement but every step is heard.</p>
-    <p>The tower hears <b>what</b> you stepped on and <b>which sector</b> you were in — like a detective with a scanner. If you are inside its real 90° view, it hears the exact tile.</p>`],
+    <p>The tower hears <b>what</b> you stepped on and <b>which sector</b> you were in. If you are inside its current beam, it hears the exact tile.</p>`],
   ['Hiding', `<p>The tower is tall: walls and crates cast a <b>gaze shadow</b> behind them. On the board, <b>blue shadow</b> is hidden from the tower; faintly lit floor is exposed.</p>
-    <p>The roofed <b>corridor ring</b> is always hidden. A prisoner <b>lying still on a bunk</b> is hidden too.</p>`],
+    <p>Roofs hide you completely: the <b>workshops</b> and the whole <b>guard corridor</b>. A prisoner <b>lying still on a bunk</b> is hidden too.</p>`],
   ['The Watcher', `<p>Each round, after every prisoner has moved: turn up to 90°, <b>commit</b>, then use <b>one skill</b>.</p>
-    <p><b>Gaze</b> is real: it lights your 90° wedge at a depth (Near, Mid, Far). <b>Feint</b> is a bluff 45° to one side — prisoners see a cast exactly like a Gaze and feel exposed, but you see nothing.</p>
-    <p>Skills bank up to 3 charges; the 2nd takes twice as long, the 3rd four times. Accurate casts recharge faster — but you only learn how fast a round later.</p>`],
-  ['Getting caught', `<p>A real Gaze on an uncovered prisoner: <b>Spotted</b>. The Watcher learns the exact tile, and that prisoner is <b>Hunted</b> for the next 2 Watcher turns.</p>
-    <p>Hit again while Hunted: <b>Caught</b>, dragged to <b>Solitary</b> (the cell with the red lock), items dropped.</p>
-    <p>A free prisoner can open Solitary with a lockpick (1 turn), a keycard, Quick Pick or Shoulder — freeing everyone inside.</p>`],
+    <p><b>Gaze</b> is one beam through every ring at once. It is <b>90° wide</b> at the cells and narrows outward: 80°, 70°, 60°, and only <b>45°</b> at the outer yard. <b>Feint</b> is the same beam 45° to one side: prisoners can't tell it from a Gaze, but you see nothing.</p>
+    <p><b>Alarm</b> sounds the sirens for 2 rounds; while they wail, every Gaze hit is a capture. Skills bank up to 3 charges (Alarm only 1). Accurate casts recharge faster, but you only learn how fast a round later.</p>`],
+  ['Getting seen', `<p>The eye never captures you outright, unless the sirens are sounding.</p>
+    <p><b>In the open</b> (the atrium, a courtyard, either yard): a real Gaze drags you straight <b>back to your cell</b>. You keep your items.</p>
+    <p><b>Anywhere else it can see</b> (a cell, a passage): you are <b>Spotted</b>, and the Watcher learns the tile. Hit again within the next 2 Watcher turns and you are dragged back.</p>
+    <p><b>During the Alarm</b>, any hit is a capture to <b>Solitary</b> (the cell with the red lock). A free prisoner can open it with a lockpick (1 turn), a keycard, Quick Pick or Shoulder.</p>`],
   ['Dread', `<p>Every cast you are caught in — real or bluff — adds <b>Dread</b>. So does a Voice naming your sector, or a friend caught nearby.</p>
     <p>Dread 3+: −1 movement. Dread 5: <b>Panic</b> — next turn you can only run. Calm down by ending a turn hidden and still, or with <b>Steady</b>.</p>`],
   ['Skills', `<p><b>Watcher:</b> ${WATCHER_SKILL_ORDER.map((id) => `<b>${WATCHER_SKILLS[id].name}</b> — ${esc(WATCHER_SKILLS[id].desc)}`).join('<br>')}</p>
     <p><b>Prisoners:</b> ${ARCHETYPE_ORDER.map((a) => `<b>${ARCHETYPES[a].name}</b> (${PRISONER_SKILLS[ARCHETYPES[a].skill].name}) — ${esc(PRISONER_SKILLS[ARCHETYPES[a].skill].desc)}`).join('<br>')}</p>`],
   ['Items', `<p>${Object.values(ITEMS).map((it) => `<b>${it.name}</b> — ${esc(it.desc)}`).join('<br>')}</p><p>Carry up to 2. Walk onto an item to pick it up.</p>`],
   ['Controls', `<p><b>Touch:</b> tap a tile to plan a route, tap it again to go. Drag to pan, pinch to zoom. Buttons do the rest.</p>
-    <p><b>Gamepad:</b> stick/D-pad move · A confirm · B undo/back · X skill · Y items · LB/RB gait or turn · LT/RT depth · RT end turn · Start menu.</p>
-    <p><b>Keyboard:</b> WASD/arrows move · Enter confirm · Z undo · X skill · I items · Q/E gait or turn · [ ] depth · T end turn · 1–6 Watcher skills · Esc menu.</p>
+    <p><b>Gamepad:</b> stick/D-pad move · A confirm · B undo/back · X skill · Y items · LB/RB gait or turn · LT overview · RT end turn · Start menu.</p>
+    <p><b>Keyboard:</b> WASD/arrows move · Enter confirm · Z undo · X skill · I items · Q/E gait or turn · T end turn · 1–7 Watcher skills · Esc menu.</p>
     <p><b>Pass &amp; play:</b> when the device must change hands, a black screen hides everything. Hold the button to continue.</p>`],
 ];
 

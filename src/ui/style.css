@@ -172,3 +172,12 @@ body.reduced .badge.hunted { animation: none; }
 .pop-card p { margin: 8px 0; }
 .btn.info { min-width: max(40px, calc(36px * var(--u))); padding: 0; font-weight: 800; color: var(--gold-hi); border-radius: 999px; }
 .seat .row { gap: 6px; }
+
+.alarm-banner { position: fixed; left: 50%; top: calc(54px * var(--u) + var(--sat)); transform: translateX(-50%); z-index: 25; pointer-events: none;
+  background: rgba(90, 8, 8, .88); color: #ffd7d3; border: 1px solid #e0574f; border-radius: 999px; padding: 6px 14px;
+  font-weight: 800; letter-spacing: .08em; font-size: calc(13px * var(--u)); white-space: nowrap; animation: alarmPulse .9s infinite; }
+@keyframes alarmPulse { 50% { background: rgba(160, 14, 14, .95); } }
+body.reduced .alarm-banner { animation: none; }
+.gutflash { position: fixed; inset: 0; z-index: 9; pointer-events: none; background: radial-gradient(ellipse at center, rgba(255,240,210,.0) 20%, rgba(200,20,20,.55) 100%);
+  animation: gutflash .9s ease-out forwards; }
+@keyframes gutflash { 0% { opacity: 1; background-color: rgba(255,245,225,.55); } 25% { background-color: rgba(255,245,225,0); } 100% { opacity: 0; } }

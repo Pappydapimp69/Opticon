@@ -3,6 +3,7 @@
 // the rules. Each round the sky drifts one step between clear, drizzle, rain
 // and storm. Only storms bring lightning.
 import { hash } from '../core/rng.js';
+import { SIZE, ZONE } from '../core/constants.js';
 
 export const SKIES = [
   { id: 'clear', label: 'Clear night', rain: 0 },
@@ -28,16 +29,16 @@ export function indoorAt(map, tile, role) {
   if (tile === null || tile === undefined || tile < 0) return 0.3;
   if (map.roof[tile]) return 1;
   switch (map.zone[tile]) {
-    case 1: return 0.55; // a cell
-    case 2: return 0.45; // a spoke passage
-    case 0: return 0.25; // the atrium under the tower
-    default: return 0;   // the yard
+    case ZONE.CELL: return 0.55;
+    case ZONE.SPOKE: return 0.45;
+    case ZONE.ATRIUM: return 0.25; // under the tower
+    default: return 0;             // courtyards and yards: open sky
   }
 }
 
 /** Wall muffling between two tiles (0 clear .. 1 heavily muffled) and distance (0..1). */
 export function occlusion(map, doors, windows, a, b) {
-  const S = 33;
+  const S = SIZE;
   let x0 = a % S, y0 = Math.floor(a / S);
   const x1 = b % S, y1 = Math.floor(b / S);
   const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
@@ -53,6 +54,6 @@ export function occlusion(map, doors, windows, a, b) {
     if (h > 0) walls += h >= 2 ? 1 : 0.5;
   }
   const roofed = map.roof[b] && !map.roof[a] ? 0.25 : 0;
-  const dist = Math.min(1, Math.hypot(x1 - (a % S), y1 - Math.floor(a / S)) / 26);
+  const dist = Math.min(1, Math.hypot(x1 - (a % S), y1 - Math.floor(a / S)) / 38);
   return { muffle: Math.min(1, walls * 0.28 + roofed), distance: dist };
 }
