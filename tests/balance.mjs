@@ -1,4 +1,4 @@
-// AI-vs-AI balance harness: node tests/balance.mjs [gamesPerCell=40]
+// AI-vs-AI balance harness: node tests/balance.mjs [gamesPerCell=20]
 // Cells: N in {1,3,6} x difficulty in {easy, medium, hard} (both sides the
 // same), plus a small Watcher-difficulty x Prisoner-difficulty cross table
 // at N=3. Seeds are deterministic. Every game runs to game over or a step
@@ -9,8 +9,8 @@ import { ARCHETYPE_ORDER, ARCHETYPES } from '../src/core/constants.js';
 import { ringOf, xy } from '../src/core/geometry.js';
 import { playToEnd } from '../src/ai/index.js';
 
-// The rings map is large; 40 games per cell keeps a full run to a few minutes.
-const DEFAULT_GAMES = 40;
+// The 73x73 rings map is slow to simulate: 20 games per cell keeps a full run near 3 minutes.
+const DEFAULT_GAMES = 20;
 
 const GAMES = Math.max(1, parseInt(process.argv[2] ?? String(DEFAULT_GAMES), 10) || DEFAULT_GAMES);
 const CROSS_GAMES = Math.max(1, Math.round(GAMES / 4));

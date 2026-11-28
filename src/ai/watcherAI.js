@@ -6,6 +6,7 @@ import { T, RULES } from '../core/constants.js';
 import { makeRng, next, hash } from '../core/rng.js';
 import {
   NT, mapInfo, visibilityGrid, enterCost, forwardSearch, normalize, uniformOver, reachMask, xy, angDiff,
+  fieldDijkstra, isOpenExit,
 } from './belief.js';
 
 export const WATCHER_DIFFICULTY = {
@@ -30,20 +31,37 @@ function reachFrom(view, mi, i, budget, cache) {
   return r;
 }
 
+/** Distance to the exits, pulled toward any exit that is open right now
+ * (a smashed window, an unlocked chute or gate): teams pour through those. */
+function exitField(view, mi) {
+  const open = [];
+  for (const i of [mi.gate, mi.chute, mi.sewer, ...mi.perimWindows]) if (i >= 0 && isOpenExit(view, mi, i)) open.push(i);
+  if (!open.length) return mi.dExit;
+  const key = open.join(',');
+  if (mi._openKey === key) return mi._openField;
+  const src = [];
+  for (const i of [mi.gate, mi.chute, mi.sewer, ...mi.perimWindows]) if (i >= 0) src.push([i, open.includes(i) ? 0 : 12]);
+  const cost = (i) => (mi.stand[i] ? (mi.type[i] === T.VENT ? 2 : view.doors[i] ? 2 : 1) : (mi.exitT[i] ? 1 : Infinity));
+  const f = fieldDijkstra(mi, src, cost).dist;
+  mi._openKey = key; mi._openField = f;
+  return f;
+}
+
 function diffuse(b, view, mi, P, cache, round) {
   const out = new Float64Array(NT);
   const beta = P.exitBias * Math.min(1, round / 8);
+  const dEx = exitField(view, mi);
   for (const i of mi.standList) {
     const m = b[i];
     if (m <= 0) continue;
     const r = reachFrom(view, mi, i, RULES.BASE_MP + P.mp, cache);
     let ws = 0;
     const w = new Float64Array(r.tiles.length);
-    const di = mi.dExit[i];
+    const di = dEx[i];
     for (let k = 0; k < r.tiles.length; k++) {
       const j = r.tiles[k];
       let e = Math.exp(-0.25 * r.cost[k]);
-      if (beta > 0 && Number.isFinite(di)) e *= Math.exp(beta * Math.max(-4, Math.min(4, di - mi.dExit[j])));
+      if (beta > 0 && Number.isFinite(di)) e *= Math.exp(beta * Math.max(-4, Math.min(4, di - dEx[j])));
       w[k] = e; ws += e;
     }
     for (let k = 0; k < r.tiles.length; k++) out[r.tiles[k]] += (m * w[k]) / ws;
@@ -104,9 +122,14 @@ function applyClues(mem, view, mi, P, round) {
         // a footstep might be a thrown pebble: the thrower is within 5 tiles of it
         soft = new Float64Array(NT);
         const f = arche === 'trickster' ? 0.35 : 0.12;
-        for (const s of src.slice(0, 40)) {
+        for (const s of src.slice(0, 60)) {
           const [sx, sy] = xy(s);
-          for (const i of mi.standList) { const [x, y] = xy(i); if (Math.hypot(x - sx, y - sy) <= 5) soft[i] = f; }
+          for (let dy = -5; dy <= 5; dy++) for (let dx = -5; dx <= 5; dx++) {
+            const x = sx + dx, y = sy + dy;
+            if (dx * dx + dy * dy > 25 || x < 0 || y < 0 || x >= mi.size || y >= mi.size) continue;
+            const i = y * mi.size + x;
+            if (mi.stand[i]) soft[i] = f;
+          }
         }
       }
       const { nb, s } = multiplyMask(b, mask, P.eps, soft);
