@@ -303,7 +303,7 @@ function boot() {
       app.renderer.orbit.el = clamp(app.renderer.orbit.el + del, 0.25, 1.4);
     },
     (dz) => {
-      app.renderer.orbit.dist = clamp(app.renderer.orbit.dist + dz, 6, 30);
+      app.renderer.orbit.dist = clamp(app.renderer.orbit.dist + dz, CAM_DIST.min, CAM_DIST.max);
     }
   );
 
@@ -869,7 +869,7 @@ function hintFor() {
     if (prisoner) {
       return staged
         ? "Stick / D-pad: extend or undo the path  ·  A: commit the move  ·  Start: change view"
-        : "Left stick / D-pad: plan a path  ·  A: end turn  ·  Hold RB + direction: break a window" + (carrying ? "  ·  LT: pick item, RT: use" : "") + "  ·  Start: change view";
+        : "Left stick / D-pad: plan a path  ·  A: end turn  ·  Hold RB + direction: break a window" + (carrying ? "  ·  LT: pick item, RT: use" : "") + "  ·  Right stick: camera  ·  Start: change view";
     }
     return "LB / RB: aim the gaze (A confirms)  ·  D-pad: bluff/target, matched to the screen  ·  LT: pick skill, RT: arm/use  ·  A: scan & end turn  ·  Start: change view";
   }
@@ -884,7 +884,7 @@ function hintFor() {
   if (prisoner) {
     return staged
       ? "WASD / arrows: extend or undo the path  ·  Space: commit the move  ·  V: view"
-      : "WASD / arrows: plan a path  ·  Shift + direction: break a window" + (carrying ? "  ·  1-2: use an item" : "") + "  ·  Space: end turn  ·  V: view  ·  reach the green gate";
+      : "WASD / arrows: plan a path  ·  Shift + direction: break a window" + (carrying ? "  ·  1-2: use an item" : "") + "  ·  Space: end turn  ·  Q/E: turn camera  ·  Z/X: zoom  ·  V: view";
   }
   return "Q / E: aim the gaze (Space confirms)  ·  1-4: bluff/target  ·  5-0: skills  ·  Space: scan & end turn  ·  V: view";
 }
@@ -2261,10 +2261,40 @@ function updateDangerVignette() {
   dangerActive = danger;
 }
 
+// Held camera controls: turn the camera around the prisoner and zoom, from
+// the keyboard (Q/E turn, Z/X zoom) or the right stick. Drag and scroll/pinch
+// already did this, but only with a mouse or touch, so keyboard and gamepad
+// players had no camera at all. Continuous while held, at a capped rate: a
+// view that yaws faster than about 60 degrees a second is the motion-sickness
+// peak, so turning tops out near 52.
+const CAM_TURN_RATE = 0.9; // radians per second
+const CAM_ZOOM_RATE = 14;  // world units per second
+const CAM_DIST = { min: 6, max: 30 };
+function pollCameraControls(dt) {
+  const r = app.renderer, inp = app.input;
+  if (!r || !inp || !app.game || inp.mode !== "game" || app.cutsceneActive) return;
+  if (r.viewMode === "watcher") return; // that camera is aimed by the gaze
+  // Q/E belong to the gaze while the human is aiming it.
+  const aiming = humanControlsWatcher() && app.game.turn === "Watcher";
+  let turn = 0, zoom = 0;
+  if (!aiming) {
+    if (inp.isHeld("KeyQ")) turn -= 1;
+    if (inp.isHeld("KeyE")) turn += 1;
+  }
+  if (inp.isHeld("KeyZ")) zoom -= 1;
+  if (inp.isHeld("KeyX")) zoom += 1;
+  turn += inp.padAxis(2);
+  zoom += inp.padAxis(3);
+  turn = clamp(turn, -1, 1); zoom = clamp(zoom, -1, 1);
+  if (turn) r.orbit.az -= turn * CAM_TURN_RATE * dt;
+  if (zoom) r.orbit.dist = clamp(r.orbit.dist + zoom * CAM_ZOOM_RATE * dt, CAM_DIST.min, CAM_DIST.max);
+}
+
 function loop(t) {
   const dt = Math.min(0.05, (t - app.lastT) / 1000 || 0);
   app.lastT = t;
   if (app.input) app.input.pollGamepad();
+  pollCameraControls(dt);
   pollIntroHold(t);
   pollStartHold(t);
   updateDangerVignette();

@@ -62,6 +62,9 @@ echo
 echo "== bluff claims (the Prisoner sees both claims, never the true facing) =="
 node tests/bluff-claims.mjs
 echo
+echo "== camera controls (Q/E turn, Z/X zoom, capped rate, up stays up) =="
+node tests/camera-controls.mjs
+echo
 echo "== item legibility (every item says what it does and what to press next) =="
 node tests/item-legibility.mjs
 echo

@@ -23,6 +23,7 @@ export const KEYS = Object.freeze({
     brk: "Shift + the direction", item: "1", struggle: "F",
     rotate: "Q or E", bluff: "a number key 1-4 (N, E, S, W)", scan: "Space",
     double: "5", wide: "6", echo: "7", lock: "8", dispatch: "9", restore: "0",
+    camTurn: "Q and E (or drag)", camZoom: "Z and X (or scroll)",
   },
   gamepad: {
     move: "the stick or D-pad", commit: "A", end: "A", view: "Start", skip: "Back",
@@ -30,12 +31,14 @@ export const KEYS = Object.freeze({
     rotate: "LB or RB", bluff: "the D-pad", scan: "A",
     double: "RT on the 🎭 slot (LT picks)", wide: "RT on the 🔦 slot (LT picks)", echo: "RT on the 📡 slot (LT picks)",
     lock: "RT on the 🔒 slot (LT picks)", dispatch: "RT on the 🚨 slot (LT picks)", restore: "RT on the 💡 slot (LT picks)",
+    camTurn: "the right stick (left/right)", camZoom: "the right stick (up/down)",
   },
   touch: {
     move: "the arrow pad", commit: "Commit", end: "End", view: "View", skip: "Skip",
     brk: "💥 then a direction", item: "the item's chip", struggle: "Struggle",
     rotate: "⟲ or ⟳", bluff: "N, E, S or W", scan: "Scan",
     double: "the 🎭 button", wide: "the 🔦 button", echo: "the 📡 button", lock: "the 🔒 button", dispatch: "the 🚨 button", restore: "the 💡 button",
+    camTurn: "a one-finger drag", camZoom: "a pinch",
   },
 });
 
@@ -58,7 +61,7 @@ export const LESSONS = Object.freeze([
       { id: "shadow", title: "Light and shadow", key: "end", on: "turnEnded", test: (e) => !e.lit, calm: true,
         text: (k) => `Lit tiles give you away. If the eye's TRUE gaze covers you while you are lit or noisy, you are caught — a red screen edge and a heartbeat mean that is true right now. Finish a turn standing in shadow, then press ${k.end}.` },
       { id: "view", title: "Look around", key: "view", on: "view", calm: true,
-        text: (k) => `Press ${k.view} to change the camera. Drag to orbit; scroll or pinch to zoom. Up always means the top of the screen, whichever way you turn it.` },
+        text: (k) => `Press ${k.view} to change the camera. Turn it with ${k.camTurn} and zoom with ${k.camZoom}. Up always means the top of the screen, whichever way you turn it.` },
       { id: "gate", title: "Escape", key: null, on: "won",
         text: () => `The eye is awake now — it can catch you from here on. Reach the green gate on the outer ring to win. Gaze shows "?": the tower only says where it CLAIMS to look, and it may be bluffing.` },
     ],

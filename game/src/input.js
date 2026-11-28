@@ -45,6 +45,11 @@ export class Input {
   // Raw held-state (not edge-triggered) — for press-and-hold confirms, where
   // an intent callback per keydown isn't enough.
   isHeld(code) { return this.keys.has(code); }
+  // A gamepad axis with a dead zone, 0 when no pad is connected.
+  padAxis(i, dead = 0.2) {
+    const v = (this.padAxes && this.padAxes[i]) || 0;
+    return Math.abs(v) < dead ? 0 : v;
+  }
   isPadHeld(i) { return !!(this.padPressed && this.padPressed[i]); }
 
   _bindKeyboard() {
@@ -209,6 +214,7 @@ export class Input {
 
     const pressed = Array.from(pad.buttons || [], (b) => !!b.pressed);
     this.padPressed = pressed; // for isPadHeld(), regardless of mode below
+    this.padAxes = Array.from(pad.axes || [], (v) => v || 0); // for padAxis()
     const prev = this.padPrev;
     const edge = (i) => pressed[i] && !prev[i];
     const ax = pad.axes[0] || 0, ay = pad.axes[1] || 0;

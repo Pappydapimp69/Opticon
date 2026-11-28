@@ -42,7 +42,7 @@ cd game && python3 -m http.server 8000
 | End turn (Watcher scans) | `Space` / `Enter` | `Space` / `Enter` |
 | Cycle camera | `V` / `Tab` | `V` / `Tab` |
 | Restart | `R` | `R` |
-| Orbit / zoom | drag / scroll / pinch | drag / scroll / pinch |
+| Turn / zoom camera | hold `Q`/`E` · `Z`/`X`, drag / scroll / pinch, right stick | drag / scroll / pinch, `Z`/`X`, right stick |
 
 Touch buttons and gamepads (D-pad/stick, A, LB/RB, face buttons) also work.
 
