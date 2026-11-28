@@ -2,7 +2,7 @@
 // own memory. It keeps a belief grid per free prisoner and picks the heading
 // and skill with the best expected value. The real Gaze is one tapered beam
 // along the heading (no depth choice); a Feint is the same beam at +-45.
-import { T, RULES } from '../core/constants.js';
+import { T, RULES, QUIET_SKILLS } from '../core/constants.js';
 import { makeRng, next, hash } from '../core/rng.js';
 import {
   NT, mapInfo, visibilityGrid, enterCost, forwardSearch, normalize, uniformOver, reachMask, xy, angDiff,
@@ -20,6 +20,7 @@ export const WATCHER_DIFFICULTY = {
 
 // value of a real hit: Spotted (indoors), sent back to the cell (open ground or a second hit), captured (Alarm)
 const SPOT_V = 0.5, SENDBACK_V = 0.8, CAPTURE_V = 5;
+const BED_V = 1.6; // noticing a prisoner missing starts the hunt
 
 // ---------- belief maintenance ----------
 function reachFrom(view, mi, i, budget, cache) {
@@ -97,7 +98,7 @@ function clueSources(view, mi, c) {
 }
 
 function clueBudget(c, P) {
-  if (c.kind === 'pick' || c.kind === 'pry') return 0;
+  if (c.kind === 'pick' || c.kind === 'pry' || c.kind === 'vent') return 0;
   if (c.kind === 'smash') return 2;
   return P.clueBudget;
 }
@@ -114,7 +115,13 @@ function applyClues(mem, view, mi, P, round) {
     for (let k = 0; k < list.length; k++) {
       const c = list[k];
       const last = k === list.length - 1;
-      const src = clueSources(view, mi, c);
+      let src = clueSources(view, mi, c);
+      if (c.kind === 'pick' || c.kind === 'vent' || c.kind === 'smash') {
+        // worked from an adjacent tile: the prisoner stands next to the lock, vent or window
+        const adj = new Set();
+        for (const t of src) for (let q = 0; q < 4; q++) { const j = mi.nb[t * 4 + q]; if (j >= 0 && mi.stand[j]) adj.add(j); }
+        src = [...adj];
+      }
       if (!src.length) continue;
       const mask = reachMask(view, mi, src, last ? clueBudget(c, P) : 6);
       let soft = null;
@@ -165,6 +172,41 @@ function homeBelief(mi, home) {
   return b;
 }
 
+function cellTiles(mi, home) {
+  const cell = mi.cells.find((c) => c.bunk === home);
+  return cell ? [...new Set([...cell.interior, cell.bunk])] : [home];
+}
+
+/** Belief with the prisoner's own cell ruled out (spread just outside its vent and door if nothing is left). */
+function outOfCell(mi, view, b, home) {
+  const out = Float64Array.from(b);
+  for (const t of cellTiles(mi, home)) out[t] = 0;
+  if (normalize(out) > 0) return out;
+  const cell = mi.cells.find((c) => c.bunk === home);
+  const exits = [];
+  for (const e of cell ? [cell.vent, cell.door] : []) {
+    if (!(e >= 0)) continue;
+    for (let q = 0; q < 4; q++) { const j = mi.nb[e * 4 + q]; if (j >= 0 && mi.stand[j] && !cell.interior.includes(j)) exits.push(j); }
+  }
+  return exits.length ? uniformOver(exits) : uniformOver(Array.from(mi.standList));
+}
+
+/** Before the hunt a real Gaze is a bed check: it pays when it lights an empty cell or a prisoner outside one. */
+function bedCheckEV(mi, view, vis, beliefs, c) {
+  const beam = mi.wedge[c];
+  let ev = 0;
+  for (const { p, b } of beliefs) {
+    const own = new Set(cellTiles(mi, p.home));
+    let inCell = 0, seen = 0;
+    for (const t of own) inCell += b[t];
+    const tiles = mi.beam[c];
+    for (let k = 0; k < tiles.length; k++) { const t = tiles[k]; if (vis[t] && !own.has(t) && b[t] > 0) seen += b[t]; }
+    const checksBed = p.home >= 0 && beam[p.home] && vis[p.home];
+    ev += BED_V * (checksBed ? Math.max(1 - inCell, seen) : seen);
+  }
+  return ev;
+}
+
 /** Things learned from last round's own actions, visible only now. */
 function applyAftermath(mem, view, mi, P) {
   const prevRound = view.round - 1;
@@ -174,12 +216,29 @@ function applyAftermath(mem, view, mi, P) {
     if (s.kind === 'sentback') {
       const home = view.prisoners[s.pid]?.home;
       mem.b[s.pid] = home >= 0 ? homeBelief(mi, home) : uniformOver(mi.bunks);
+    } else if (s.kind === 'missing') {
+      // a bed check found the cell empty: wherever they are, it is not there
+      mem.b[s.pid] = outOfCell(mi, view, mem.b[s.pid], view.prisoners[s.pid]?.home);
     } else { const b = new Float64Array(NT); b[s.tile] = 1; mem.b[s.pid] = b; }
     mem.pinned[s.pid] = true;
   }
+  // bed checks that found a prisoner (or a dummy) present
+  for (const bc of view.bedChecks || []) {
+    if (bc.round !== prevRound) continue;
+    for (const c of bc.cells) {
+      if (!c.present || !mem.b[c.pid] || mem.pinned[c.pid]) continue;
+      const home = view.prisoners[c.pid]?.home;
+      if (!(home >= 0)) continue;
+      const hb = homeBelief(mi, home), b = mem.b[c.pid];
+      for (let i = 0; i < NT; i++) b[i] = 0.92 * hb[i] + 0.08 * b[i]; // 8%: it was a dummy
+      normalize(b);
+      mem.pinned[c.pid] = true;
+    }
+  }
   // 2. an empty real gaze clears what it could see
   const pg = mem.pending;
-  if (pg && pg.round === prevRound && prevRound > RULES.GRACE_ROUNDS) {
+  const noticedThen = view.hunt && view.huntRound === prevRound;
+  if (pg && pg.round === prevRound && prevRound > RULES.GRACE_ROUNDS && !(pg.quiet && noticedThen)) {
     const cast = view.casts.find((c) => c.round === prevRound && c.real);
     if (cast) {
       const hit = new Set([...cast.spotted, ...cast.caught, ...(cast.sentBack || [])]);
@@ -188,7 +247,8 @@ function applyAftermath(mem, view, mi, P) {
         const b = mem.b[p.id];
         const save = Float64Array.from(b);
         const ghost = p.archetype === 'ghost' ? 0.25 : 0;
-        for (const t of pg.tiles) b[t] *= Math.max(ghost, view.map.type[t] === T.BUNK ? 0.5 : 0.03);
+        const own = pg.quiet ? new Set(cellTiles(mi, p.home)) : null; // a bed check never reports a prisoner who is home
+        for (const t of pg.tiles) if (!own || !own.has(t)) b[t] *= Math.max(ghost, view.map.type[t] === T.BUNK ? 0.5 : 0.03);
         if (normalize(b) <= 0) mem.b[p.id] = save;
       }
     }
@@ -317,8 +377,9 @@ export function watcherDecide(view, mem, opts = {}) {
   // best real beam per heading
   let best = { v: -1 };
   const headScore = {};
+  const hunt = view.hunt !== false; // older views have no quiet night
   for (const h of headings) {
-    const ev = gazeEV(mi, view, vis, beliefs, h, alarm) * jit();
+    const ev = (hunt ? gazeEV(mi, view, vis, beliefs, h, alarm) : bedCheckEV(mi, view, vis, beliefs, h)) * jit();
     if (ev > best.v) best = { v: ev, h };
     headScore[h] = ev + 0.2 * passiveValue(mi, view, future, h);
   }
@@ -393,6 +454,8 @@ export function watcherDecide(view, mem, opts = {}) {
     cands.push({ v: v * jit(), h: hNon, id: 'alarm', params: {} });
   }
 
+  // before the hunt only the quiet skills work (Lockdown, Floodlight and Alarm unlock with it)
+  if (!hunt) for (let k = cands.length - 1; k >= 0; k--) if (!QUIET_SKILLS.has(cands[k].id)) cands.splice(k, 1);
   cands.sort((a, z) => z.v - a.v);
   const pick = cands.find((c) => c.v > 0.02);
   const actions = [];
@@ -406,7 +469,10 @@ export function watcherDecide(view, mem, opts = {}) {
     if (pick.reason) a.reason = pick.reason;
     actions.push(a);
     mem.lastSkill = { round: view.round, id: pick.id, region: regionTiles(mi, view, pick.id, pick.params, finalH) };
-    if (pick.id === 'gaze') mem.pending = { round: view.round, tiles: Array.from(mi.beam[finalH]).filter((t) => vis[t]) };
+    if (pick.id === 'gaze') {
+      // what an empty beam rules out: before the hunt, only tiles outside each prisoner's own cell
+      mem.pending = { round: view.round, quiet: !hunt, tiles: Array.from(mi.beam[finalH]).filter((t) => vis[t]) };
+    }
   } else {
     actions.push({ type: 'pass' });
     mem.lastSkill = null;

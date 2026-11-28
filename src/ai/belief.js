@@ -226,7 +226,7 @@ export function enterCost(view, mi, i, gait = 'walk') {
   let c = 1;
   switch (t) {
     case T.FLOOR: case T.BUNK: case T.SEWER: break;
-    case T.VENT: c = 2; break;
+    case T.VENT: if (view.doors[i]?.locked) return Infinity; c = 2; break; // cell vents are bolted until forced
     case T.WINDOW: if (!view.windows[i] || view.boarded?.[i]) return Infinity; c = 2; break;
     case T.DOOR: case T.BARDOOR: case T.SOLDOOR: case T.GATE: case T.CHUTE: {
       const d = view.doors[i];

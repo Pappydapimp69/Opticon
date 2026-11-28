@@ -23,6 +23,7 @@ export const PRISONER_DIFFICULTY = {
 const W_SPOT = 6;      // Spotted indoors: Hunted, the next hit sends me back
 const W_OPEN = 16;     // field estimate of being sent back from open ground
 const W_CAPTURE = 70;  // any hit while the Alarm sounds: Solitary
+const W_NOTICE = 8;    // before the hunt: being seen out of my cell starts the hunt
 const FIELD_RISK = 0.22; // share of the end-of-turn risk charged to every tile on a long route
 const ROT = [0.12, 0.2, 0.36, 0.2, 0.12]; // Watcher turn model, offsets -2..2
 const ITEM_KINDS = ['lockpick', 'keycard', 'crowbar', 'scrap'];
@@ -132,12 +133,17 @@ function makeCost(ctx, caps, rs) {
     let c;
     const d = view.doors[k];
     if (t === T.WINDOW) c = view.boarded?.[k] ? Infinity : view.windows[k] ? 2 : 4 + 3 * rs;
-    else if (d && (t === T.DOOR || t === T.BARDOOR || t === T.SOLDOOR)) {
+    else if (t === T.VENT && d && d.locked) {
+      // a bolted cell vent: forced in 2 noisy turns (Shoulder or Quick Pick do it at once)
+      c = 2 + (caps.qp ? 1 : caps.sh ? 2 + 3 * rs : 8 + rs * P.noiseW * (1 + 4 * tm.pWedgeCur[k]));
+    } else if (d && (t === T.DOOR || t === T.BARDOOR || t === T.SOLDOOR)) {
       c = d.open ? 1 : 2;
       if (d.locked) {
+        const quick = t === T.SOLDOOR || d.kind === 'cell'; // one turn with a lockpick
         if (caps.qp) c += 1;
-        else if (caps.lp) c += t === T.SOLDOOR ? 4 : 8;
+        else if (caps.lp) c += quick ? 4 : 8;
         else if (caps.sh) c += 2 + 3 * rs;
+        else if (caps.kc) c += 6; // spends the card
         else return Infinity;
       }
       if (d.sealedUntil >= round) c += (d.sealedUntil - round + 1) * 4;
@@ -145,7 +151,7 @@ function makeCost(ctx, caps, rs) {
       c = enterCost(view, mi, k, 'walk');
       if (!Number.isFinite(c)) return Infinity;
     }
-    let r = FIELD_RISK * tm.pGaze[k] * (tm.alarm ? W_CAPTURE * 0.5 : mi.open[k] ? W_OPEN : W_SPOT);
+    let r = FIELD_RISK * tm.pGaze[k] * (!view.hunt ? W_NOTICE : tm.alarm ? W_CAPTURE * 0.5 : mi.open[k] ? W_OPEN : W_SPOT);
     if (stepNoisy(view.map.surf[k], 'walk', false, caps.ss)) r += P.noiseW * (0.4 + 2.5 * tm.pWedgeCur[k]);
     c += rs * r;
     if (!caps.cb && ctx.crowbarAt.has(k)) c += 3;
@@ -264,7 +270,8 @@ function covered(ctx, me, pm, e, stay) {
 
 /** What a real hit on tile e would cost me: progress lost if sent back, Solitary in an Alarm. */
 function hitCost(ctx, me, e) {
-  const { tm, mi, nominal, home } = ctx;
+  const { tm, mi, nominal, home, view } = ctx;
+  if (!view.hunt) return ctx.ownCell.has(e) ? 0 : W_NOTICE; // a bed check: in my cell I am simply present
   if (tm.alarm) return W_CAPTURE;
   if (mi.open[e] || me.hunted > 0) {
     const back = home >= 0 && Number.isFinite(nominal[home]) && Number.isFinite(nominal[e]) ? nominal[home] - nominal[e] : 20;
@@ -358,6 +365,35 @@ function decoyTarget(ctx, me, from) {
   return best;
 }
 
+/** The obstacle (bolted vent, locked door, intact window) on my best route, and how to get through it. */
+function obstacleAction(ctx, me, here, mp, caps) {
+  const { view, mi, occ, phi, rs } = ctx;
+  const pid = me.id;
+  const cost = makeCost(ctx, caps, rs);
+  let bestN = -1, bestV = Number.isFinite(phi[here]) ? phi[here] + 0.5 : Infinity;
+  for (let q = 0; q < 4; q++) {
+    const n = mi.nb[here * 4 + q];
+    if (n < 0 || !mi.stand[n] || occ.has(n)) continue;
+    const t = mi.type[n];
+    const d = view.doors[n];
+    const obstacle = (t === T.WINDOW && !view.windows[n] && !view.boarded?.[n]) || (d && d.locked && t !== T.SEWER && d.sealedUntil < view.round);
+    if (!obstacle) continue;
+    const v = phi[n] + cost(n);
+    if (v <= bestV) { bestV = v; bestN = n; }
+  }
+  if (bestN < 0) return null;
+  const dir = dirTo(mi, here, bestN);
+  const t = mi.type[bestN];
+  const has = (k) => me.items.includes(k);
+  if (t === T.WINDOW) return mp >= 2 ? { type: 'smash', dir, pid } : null;
+  if (caps.qp) return { type: 'skill', dir, pid };
+  if (caps.sh && mp >= 2) return { type: 'skill', dir, pid };
+  if (t === T.VENT) return mp >= 1 ? { type: 'force', dir, pid } : null;
+  if (has('lockpick') && mp >= 1) return { type: 'pick', dir, pid };
+  if (has('keycard') && mp >= 1) return { type: 'key', dir, pid };
+  return null;
+}
+
 // ---------- main ----------
 export function prisonerDecide(view, pid, mem, opts = {}) {
   const P = PRISONER_DIFFICULTY[opts.difficulty] ?? PRISONER_DIFFICULTY.medium;
@@ -368,8 +404,10 @@ export function prisonerDecide(view, pid, mem, opts = {}) {
   const mi = mapInfo(view.map);
   mem.p ??= {}; mem.team ??= {};
   const pm = (mem.p[pid] ??= { best: Infinity, stall: 0, level: 0, turn: null });
-  // remember my own cell: where I woke up (the eye drags me back there)
-  if (pm.home === undefined) pm.home = view.round <= 1 && !me.moved ? me.tile : -1;
+  // my own cell (the eye drags me back there; a bed check looks for me there)
+  if (pm.home === undefined) pm.home = me.home ?? (view.round <= 1 && !me.moved ? me.tile : -1);
+  const myCell = mi.cells.find((c) => c.bunk === pm.home);
+  const ownCell = new Set(myCell ? [...myCell.interior, myCell.bunk] : []);
   if (!pm.turn || pm.turn.round !== view.round) {
     pm.turn = { round: view.round, calls: 0, gait: false, pre: false, decoy: false, stallDone: false, fields: new Map() };
   }
@@ -408,7 +446,7 @@ export function prisonerDecide(view, pid, mem, opts = {}) {
   let rs = P.risk * 0.6 ** pm.level * urgency;
   rs = Math.round(rs * 20) / 20;
   const field = cf(rs);
-  const ctx = { ...ctx0, rs, phi: field.dist, goalLabel: field.label[me.tile], hr: huntedRisk({ view, mi, tm }, me), nominal, home: pm.home };
+  const ctx = { ...ctx0, rs, phi: field.dist, goalLabel: field.label[me.tile], hr: huntedRisk({ view, mi, tm }, me), nominal, home: pm.home, ownCell };
 
   const here = me.tile;
   const mp = me.mp;
@@ -467,7 +505,9 @@ export function prisonerDecide(view, pid, mem, opts = {}) {
       if (c && c.knownReal === null && c.round === view.round - 1) return { type: 'mirror', pid };
     }
     if (me.archetype === 'lookout' && me.skill.charges >= 1 && !me.acted && entropy8(tm.next) > 1.9) return { type: 'skill', pid };
-    if (me.archetype === 'tinker' && has('scrap') && !caps.lp && mp >= 2 && (view.doors[mi.chute]?.locked || held)) return { type: 'craft', pid };
+    if (me.archetype === 'tinker' && has('scrap') && !caps.lp && mp >= 2) return { type: 'craft', pid };
+    // a bed dummy on my bunk fools one bed check while I am gone
+    if (has('dummy') && !view.hunt && here === pm.home && mp >= 1 && !me.dummyOnBunk && !me.acted) return { type: 'dummy', pid };
   }
 
   if (!me.moved && !pm.turn.gait) {
@@ -492,12 +532,14 @@ export function prisonerDecide(view, pid, mem, opts = {}) {
     if (me.archetype === 'ghost' && me.skill.charges >= 1 && !me.acted) {
       const exposed = tm.vis[here] && !covered(ctx, me, pm, here, true);
       const hold = (Number.isFinite(ctx.phi[here]) ? ctx.phi[here] : 300) + 0.3;
-      if (exposed && (me.hunted > 0 || tm.pGaze[here] > 0.12) && hold < bestO.s - 0.5) { pm.turn.hold = true; return { type: 'skill', pid }; }
+      const danger = tm.pGaze[here] * hitCost(ctx, me, here);
+      if (exposed && (me.hunted > 0 || danger > 1.2) && hold < bestO.s - 0.5) { pm.turn.hold = true; return { type: 'skill', pid }; }
     }
     // Steady when Dread is high and I am hidden
     const hidden = !tm.vis[here] || mi.type[here] === T.BUNK;
     const steadyAt = tm.alarm ? 1 : 3; // sirens: hunker down where the eye cannot see
-    if (!me.acted && hidden && me.dread >= steadyAt && !me.panic && (bestO.b.e === here || (me.dread >= 4 && bestO.s > stay - 3 * rs))) {
+    if (!me.acted && hidden && me.dread >= steadyAt && !me.panic && !obstacleAction(ctx, me, here, mp, caps) &&
+      (bestO.b.e === here || (me.dread >= 4 && bestO.s > stay - 3 * rs))) {
       return { type: 'steady', pid };
     }
     pm.turn.choice = bestO;
@@ -521,26 +563,8 @@ export function prisonerDecide(view, pid, mem, opts = {}) {
 
   // F. staying here: break through an obstacle that lies downhill
   {
-    let bestN = -1, bestV = Number.isFinite(ctx.phi[here]) ? ctx.phi[here] - 0.25 : Infinity;
-    for (let q = 0; q < 4; q++) {
-      const n = mi.nb[here * 4 + q];
-      if (n < 0 || !mi.stand[n] || occ.has(n)) continue;
-      const t = mi.type[n];
-      const d = view.doors[n];
-      const obstacle = (t === T.WINDOW && !view.windows[n] && !view.boarded?.[n]) || (d && d.locked && t !== T.SEWER && d.sealedUntil < view.round);
-      if (!obstacle) continue;
-      if (ctx.phi[n] < bestV) { bestV = ctx.phi[n]; bestN = n; }
-    }
-    if (bestN >= 0) {
-      const dir = dirTo(mi, here, bestN);
-      const t = mi.type[bestN];
-      if (t === T.WINDOW && mp >= 2) return { type: 'smash', dir, pid };
-      if (t !== T.WINDOW) {
-        if (caps.qp) return { type: 'skill', dir, pid };
-        if (has('lockpick') && mp >= 1) return { type: 'pick', dir, pid };
-        if (caps.sh && mp >= 2) return { type: 'skill', dir, pid };
-      }
-    }
+    const ob = obstacleAction(ctx, me, here, mp, caps);
+    if (ob) return ob;
   }
   // drop an unwanted crowbar (heavy)
   if (has('crowbar')) {

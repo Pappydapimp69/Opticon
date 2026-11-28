@@ -5,8 +5,10 @@ import { act } from '../core/rules.js';
 import { viewFor } from '../core/view.js';
 import { watcherDecide } from './watcherAI.js';
 import { prisonerDecide } from './prisonerAI.js';
+import { dayPrisonersDecide, watcherDayDecide } from './dayAI.js';
 
-export { watcherDecide, prisonerDecide };
+export { watcherDecide, prisonerDecide, dayPrisonersDecide, watcherDayDecide };
+export { DAY_DIFFICULTY } from './dayAI.js';
 export { WATCHER_DIFFICULTY } from './watcherAI.js';
 export { PRISONER_DIFFICULTY, headingBelief } from './prisonerAI.js';
 
@@ -49,6 +51,7 @@ export function runAiStep(game, mems, opts = {}) {
   const wDecide = opts.watcherDecide ?? watcherDecide;
   const pDecide = opts.prisonerDecide ?? prisonerDecide;
   const seed = (opts.seed ?? s.seed) >>> 0;
+  if (s.stage === 'day' || s.stage === 'headcount') return runDayTick(game, mems, opts, stats, seed);
   if (s.phase === 'watcher') {
     if (!opts.all && !s.watcher.ai) return { acted: false };
     const difficulty = opts.watcherDifficulty ?? opts.difficulty ?? s.watcher.difficulty ?? 'medium';
@@ -113,13 +116,62 @@ export function runAiStep(game, mems, opts = {}) {
 }
 
 /**
+ * One day tick: the AI prisoners whose step is due act (one shared prisoners'
+ * view, sealed), the AI Watcher may Shakedown at headcount (sealed), then
+ * exactly one {type:'tick'} is applied. The browser calls this once per tick.
+ */
+function runDayTick(game, mems, opts, stats, seed) {
+  const s = game.s;
+  const vf = opts.viewFor ?? viewFor;
+  const pDay = opts.dayPrisonersDecide ?? dayPrisonersDecide;
+  const wDay = opts.watcherDayDecide ?? watcherDayDecide;
+  const applied = [];
+  let fallback = false;
+  const ais = s.prisoners.filter((p) => p.status === 'free' && (opts.all || p.ai));
+  const needsThought = ais.some((p) => s.tick >= p.nextStep || (s.stage === 'headcount' && !p.ready));
+  if (ais.length && needsThought) {
+    const difficulty = opts.prisonerDifficulty ?? opts.difficulty ?? ais[0].difficulty ?? 'medium';
+    const view = vf(game, 'prisoners');
+    let list;
+    try { list = sealed(game, () => pDay(view, ais.map((p) => p.id), mems.prisoners, { difficulty, seed })); } catch (e) {
+      if (opts.rethrow) throw e;
+      list = [];
+    }
+    const allowed = new Set(ais.map((p) => p.id));
+    for (const a of Array.isArray(list) ? list : []) {
+      if (!a || !allowed.has(a.pid)) { stats.fallbacks.prisoner++; fallback = true; continue; }
+      stats.actions.prisoner++;
+      const r = act(game, a);
+      applied.push(a);
+      if (!r.ok) { stats.fallbacks.prisoner++; fallback = true; if (opts.logFallbacks) console.log('day fallback', s.tick, JSON.stringify(a), r.error); }
+      if (game.s.stage !== 'day' && game.s.stage !== 'headcount') break;
+    }
+  }
+  if ((opts.all || s.watcher.ai) && game.s.stage === 'headcount' && !game.s.shakedownUsed) {
+    const difficulty = opts.watcherDifficulty ?? opts.difficulty ?? s.watcher.difficulty ?? 'medium';
+    const view = vf(game, 'watcher');
+    let a = null;
+    try { a = sealed(game, () => wDay(view, mems.watcher, { difficulty, seed })); } catch (e) { if (opts.rethrow) throw e; }
+    if (a) {
+      stats.actions.watcher++;
+      const r = act(game, a);
+      applied.push(a);
+      if (!r.ok) { stats.fallbacks.watcher++; fallback = true; }
+    }
+  }
+  if (game.s.stage !== 'day' && game.s.stage !== 'headcount') return { acted: true, action: applied.at(-1) ?? null, actions: applied, result: { ok: true }, fallback };
+  const result = act(game, { type: 'tick' });
+  return { acted: true, action: { type: 'tick' }, actions: applied, result, fallback };
+}
+
+/**
  * Plays a game to the end with AIs on both sides, within a step budget
  * (never a clock). Returns per-game stats read from the finished game (the
  * harness may read game.s; the AIs never do).
  */
 export function playToEnd(game, opts = {}) {
   const mems = newMems();
-  const budget = opts.budget ?? 6000;
+  const budget = opts.budget ?? 12000; // the day alone is ~1000 ticks
   const perTurn = opts.perTurn ?? 60;
   let steps = 0, turnSteps = 0, lastTurnKey = '';
   let panics = 0;
