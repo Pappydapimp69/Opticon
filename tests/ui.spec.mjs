@@ -1,0 +1,169 @@
+// Browser UI checks with Playwright on Chromium. Run: node tests/ui.spec.mjs [--shots DIR]
+// Uses the pre-installed browser (PLAYWRIGHT_CHROMIUM or Playwright's own).
+import { createRequire } from 'node:module';
+import { mkdirSync } from 'node:fs';
+import { serve } from '../tools/serve.mjs';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
+const shotsArg = process.argv.indexOf('--shots');
+const SHOTS = shotsArg > 0 ? process.argv[shotsArg + 1] : null;
+if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+
+let failures = 0;
+const check = (ok, msg) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); if (!ok) failures++; };
+
+const server = await serve(0);
+const base = `http://127.0.0.1:${server.address().port}/`;
+const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM || undefined });
+
+async function open(viewport, { pad = false, query = '' } = {}) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, hasTouch: viewport.width < 900 });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  if (pad) {
+    await page.addInitScript(() => {
+      const pad = { index: 0, id: 'Test pad', connected: true, mapping: 'standard', axes: [0, 0, 0, 0],
+        buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) };
+      window.__pad = pad;
+      navigator.getGamepads = () => [pad];
+    });
+  }
+  await page.goto(base + query);
+  return { page, ctx, errors };
+}
+async function padPress(page, i) {
+  await page.evaluate((i) => { window.__pad.buttons[i] = { pressed: true, value: 1 }; }, i);
+  await page.waitForTimeout(80);
+  await page.evaluate((i) => { window.__pad.buttons[i] = { pressed: false, value: 0 }; }, i);
+  await page.waitForTimeout(120);
+}
+const mode = (page) => page.evaluate(() => window.__opticon.mode);
+async function layoutOk(page, label) {
+  const r = await page.evaluate(() => {
+    const over = document.scrollingElement.scrollWidth > window.innerWidth + 1;
+    const offscreen = [...document.querySelectorAll('#app .btn')].filter((b) => b.offsetParent !== null).filter((b) => {
+      const q = b.getBoundingClientRect();
+      return q.right > window.innerWidth + 1 || q.left < -1;
+    }).length;
+    const small = [...document.querySelectorAll('#app .btn')].filter((b) => b.offsetParent !== null)
+      .map((b) => b.getBoundingClientRect()).filter((q) => q.height > 0 && Math.min(q.height, q.width) < 40).length;
+    return { over, offscreen, small };
+  });
+  check(!r.over && r.offscreen === 0, `${label}: no horizontal overflow (offscreen buttons: ${r.offscreen})`);
+  check(r.small === 0, `${label}: every visible button is at least 40px (small: ${r.small})`);
+}
+
+// 1. Splash waits for input; input reaches the menu without clicking through it.
+{
+  const { page, ctx, errors } = await open({ width: 390, height: 844 });
+  await page.waitForTimeout(7000);
+  check(await mode(page) === 'splash', 'splash does not auto-advance after 7 s');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(400);
+  check(await mode(page) === 'menu', 'one key press opens the menu and does not also activate a menu item');
+  check(errors.length === 0, `no console errors on splash/menu ${errors.join(' | ')}`);
+  await ctx.close();
+}
+
+// 2. Gamepad reaches the menus.
+{
+  const { page, ctx, errors } = await open({ width: 1280, height: 720 }, { pad: true });
+  await page.waitForTimeout(500);
+  await padPress(page, 0);
+  await page.waitForTimeout(400);
+  check(await mode(page) === 'menu', 'gamepad A leaves the splash');
+  await padPress(page, 13); // down
+  await padPress(page, 0); // A
+  await page.waitForTimeout(200);
+  const screen = await page.evaluate(() => document.querySelector('[data-screen]')?.dataset.screen);
+  check(screen === 'setup', `gamepad down + A opens the second menu item (got ${screen})`);
+  const title = await page.evaluate(() => document.querySelector('.card h2')?.textContent);
+  check(title === 'Become the Watcher', `second item is the Watcher setup (${title})`);
+  await padPress(page, 1); // B
+  await page.waitForTimeout(200);
+  check(await mode(page) === 'menu', 'gamepad B goes back to the menu');
+  for (const i of [13, 13, 13]) await padPress(page, i);
+  await padPress(page, 0); // How to play
+  await page.waitForTimeout(150);
+  const how = await page.evaluate(() => document.querySelector('[data-screen]')?.dataset.screen);
+  check(how === 'howto', `gamepad reaches How to play (${how})`);
+  await padPress(page, 1);
+  check(errors.length === 0, `no console errors with gamepad ${errors.join(' | ')}`);
+  await ctx.close();
+}
+
+// 3. Layout at phone, tablet and desktop sizes, portrait and landscape.
+const VIEWPORTS = [[390, 844], [844, 390], [768, 1024], [1920, 1080], [2560, 1440]];
+for (const [w, h] of VIEWPORTS) {
+  const { page, ctx, errors } = await open({ width: w, height: h });
+  await page.waitForTimeout(300);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(400);
+  await layoutOk(page, `${w}x${h} menu`);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/menu-${w}x${h}.png` });
+  await page.click('[data-go="solo-prisoners"]');
+  await page.waitForTimeout(200);
+  await layoutOk(page, `${w}x${h} setup`);
+  await page.click('[data-act="start"]');
+  await page.waitForFunction(() => window.__opticon.mode === 'game' && window.__opticon.ctrl);
+  await page.waitForTimeout(1200);
+  await layoutOk(page, `${w}x${h} game`);
+  const area = await page.evaluate(() => { const r = document.getElementById('board-area').getBoundingClientRect(); return { w: r.width, h: r.height }; });
+  check(Math.min(area.w, area.h) >= Math.min(w, h) * 0.4, `${w}x${h}: board area is usable (${Math.round(area.w)}x${Math.round(area.h)})`);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/game-${w}x${h}.png` });
+  check(errors.length === 0, `${w}x${h}: no console errors ${errors.join(' | ')}`);
+  await ctx.close();
+}
+
+// 4. Pass-and-play: the gate hides the Watcher's view until the hold completes.
+{
+  const { page, ctx, errors } = await open({ width: 844, height: 390 });
+  await page.keyboard.press('Enter'); await page.waitForTimeout(400);
+  await page.click('[data-go="hotseat"]');
+  for (let k = 0; k < 3; k++) await page.click('[data-act="fewer"]');
+  await page.click('[data-act="start"]');
+  await page.waitForFunction(() => window.__opticon.ctrl);
+  await page.waitForTimeout(300);
+  await page.click('[data-act="end"]'); await page.click('[data-act="end"]');
+  await page.waitForTimeout(500);
+  const g = await page.evaluate(() => ({ gate: !!window.__opticon.gate, shown: window.__opticon.ctrl.displayed, skills: !!document.querySelector('[data-act="wskill"],[data-act="commit"]') }));
+  check(g.gate && g.shown === 'prisoners' && !g.skills, `gate is up and the Watcher view is not shown yet (${JSON.stringify(g)})`);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/gate.png` });
+  await page.keyboard.down('Space'); await page.waitForTimeout(1100); await page.keyboard.up('Space');
+  await page.waitForTimeout(300);
+  const after = await page.evaluate(() => ({ gate: !!window.__opticon.gate, shown: window.__opticon.ctrl.displayed }));
+  check(!after.gate && after.shown === 'watcher', `holding Space passes the device to the Watcher (${JSON.stringify(after)})`);
+  await page.keyboard.press('Enter'); // commit
+  await page.waitForTimeout(150);
+  await page.keyboard.press('Digit1'); // Gaze
+  await page.waitForTimeout(150);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/watcher.png` });
+  await page.keyboard.press('Enter'); // cast
+  await page.waitForTimeout(600);
+  const back = await page.evaluate(() => ({ gate: !!window.__opticon.gate, phase: window.__opticon.ctrl.prevView.phase }));
+  check(back.gate, `after the Watcher acts, the gate goes up again (${JSON.stringify(back)})`);
+  check(errors.length === 0, `hotseat: no console errors ${errors.join(' | ')}`);
+  await ctx.close();
+}
+
+// 5. A full AI-vs-AI game reaches the results screen with no errors.
+{
+  const { page, ctx, errors } = await open({ width: 1280, height: 800 }, { query: '?fast' });
+  await page.keyboard.press('Enter'); await page.waitForTimeout(400);
+  await page.click('[data-go="demo"]');
+  await page.click('[data-act="start"]');
+  await page.waitForFunction(() => document.querySelector('[data-screen="results"]'), null, { timeout: 120000 }).catch(() => {});
+  const done = await page.evaluate(() => !!document.querySelector('[data-screen="results"]'));
+  check(done, 'demo game reaches the results screen');
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/results.png` });
+  check(errors.length === 0, `demo: no console errors ${errors.join(' | ')}`);
+  await ctx.close();
+}
+
+await browser.close();
+server.close();
+console.log(failures ? `\n${failures} check(s) failed` : '\nall UI checks passed');
+process.exit(failures ? 1 : 0);

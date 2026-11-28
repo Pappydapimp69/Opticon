@@ -1,0 +1,506 @@
+// App shell: splash → menu → setup → game → results. Routes every input intent
+// to the top layer (gate, modal, screen, or the board).
+import { attachInput, onIntent, isPadHeld, isKeyHeld, lastDevice } from './input/input.js';
+import { Renderer } from './render/renderer.js';
+import { startSplash } from './ui/splash.js';
+import { applyLayout, boardRect } from './ui/layout.js';
+import { settings } from './ui/settings.js';
+import { setFocusRoot, moveFocus, activateFocus, focused } from './ui/focus.js';
+import { buildHud, updateHud } from './ui/hud.js';
+import { menuScreen, setupScreen, settingsScreen, howtoScreen, pauseModal, gateScreen, resultsScreen } from './ui/screens.js';
+import { Controller } from './game/controller.js';
+import { viewFor } from './core/view.js';
+import { xy, idx, angleOf, radiusOf, sectorLabel, sectorOf as sectorOfTile } from './core/geometry.js';
+import { BANDS, ITEMS, SIZE } from './core/constants.js';
+import { audio } from './audio/engine.js';
+
+const app = document.getElementById('app');
+const boardCanvas = document.getElementById('board');
+const splashCanvas = document.getElementById('splash');
+const renderer = new Renderer(boardCanvas);
+
+const S = { mode: 'splash', screen: null, modal: null, gate: null, ctrl: null, hud: null, cfg: null, dirty: true, beams: [], vignette: null, resultsTimer: 0, reveal: false };
+window.__opticon = S; // test hook (read-only use in tests)
+
+// ---------- layout ----------
+function relayout() {
+  applyLayout();
+  renderer.resize();
+  renderer.reduced = !!settings.reducedMotion;
+  requestAnimationFrame(() => { renderer.setArea(boardRect()); renderer.clampPan(); S.dirty = true; });
+}
+window.addEventListener('resize', relayout);
+window.addEventListener('orientationchange', () => setTimeout(relayout, 120));
+relayout();
+attachInput(boardCanvas);
+
+// ---------- splash ----------
+let splash = startSplash(splashCanvas, { reduced: settings.reducedMotion });
+function leaveSplash() {
+  if (S.mode !== 'splash') return;
+  audio.unlock();
+  audio.play('splash_eye');
+  audio.startAmbience();
+  audio.setMusicMood('menu');
+  audio.startMusic();
+  splash.stop();
+  splashCanvas.classList.add('hidden');
+  showMenu();
+}
+splashCanvas.addEventListener('pointerdown', leaveSplash);
+
+// ---------- screens ----------
+function clearScreen() { if (S.screen) S.screen.remove(); S.screen = null; }
+function showScreen(elm) {
+  clearScreen();
+  S.screen = elm;
+  app.appendChild(elm);
+  elm.addEventListener('refocus', (e) => setFocusRoot(elm, e.detail || undefined));
+  setFocusRoot(elm);
+}
+function showMenu() {
+  endGame();
+  S.mode = 'menu';
+  audio.setMusicMood('menu');
+  showScreen(menuScreen((go) => {
+    audio.play('ui_select');
+    if (go === 'howto') return showHowto(showMenu);
+    if (go === 'settings') return showSettings(showMenu);
+    S.mode = 'setup';
+    showScreen(setupScreen(go, startGame, showMenu));
+  }));
+}
+function showHowto(back) { S.mode = S.ctrl ? S.mode : 'howto'; openLayer(howtoScreen(() => closeLayer(back))); }
+function showSettings(back) { openLayer(settingsScreen(audio, () => closeLayer(back), relayout)); }
+/** Screens opened from the pause modal stack above the game. */
+function openLayer(elm) {
+  if (S.ctrl) { closeModal(); S.modal = elm; elm.style.zIndex = 45; app.appendChild(elm); elm.addEventListener('refocus', (e) => setFocusRoot(elm, e.detail || undefined)); setFocusRoot(elm); }
+  else showScreen(elm);
+}
+function closeLayer(back) { if (S.ctrl) { closeModal(); openPause(); } else back(); }
+function closeModal() { if (S.modal) S.modal.remove(); S.modal = null; if (S.hud) setFocusRoot(S.hud.querySelector('.panel')); }
+function openPause() {
+  closeModal();
+  S.modal = pauseModal((go) => {
+    audio.play('ui_select');
+    if (go === 'resume') closeModal();
+    else if (go === 'howto') showHowto();
+    else if (go === 'settings') showSettings();
+    else if (go === 'quit') showMenu();
+  });
+  app.appendChild(S.modal);
+  setFocusRoot(S.modal);
+}
+
+// ---------- game ----------
+async function startGame(cfg) {
+  const ai = await import('./ai/index.js');
+  if (new URLSearchParams(location.search).has('fast')) cfg.fast = true; // test switch: no AI delays
+  clearScreen();
+  S.cfg = cfg; S.mode = 'game'; S.reveal = false; S.beams = [];
+  S.hud = buildHud(app);
+  S.vignette = document.createElement('div'); S.vignette.className = 'vignette'; app.appendChild(S.vignette);
+  S.ctrl = new Controller(cfg, { onCue, onChange: () => (S.dirty = true) }, ai);
+  S.ctrl.hints = settings.hints;
+  renderer.resetCamera();
+  renderer.tokens.clear();
+  relayout();
+  S.hud.addEventListener('click', onHudClick);
+  audio.setMusicMood(S.ctrl.role() === 'watcher' ? 'watcher' : 'prisoners');
+  setFocusRoot(S.hud.querySelector('.panel'));
+}
+function endGame() {
+  if (S.hud) S.hud.remove();
+  if (S.vignette) S.vignette.remove();
+  if (S.gate) S.gate.remove();
+  closeModal();
+  clearTimeout(S.resultsTimer);
+  S.hud = null; S.ctrl = null; S.gate = null; S.vignette = null;
+  audio.setDread(0);
+}
+
+function toast(text, bad = false) {
+  const t = document.createElement('div');
+  t.className = `toast ${bad ? 'bad' : ''}`; t.textContent = text;
+  app.appendChild(t);
+  setTimeout(() => t.remove(), 2500);
+}
+const pName = (pid) => `P${pid + 1}`;
+const panFor = (tile) => { const [x, y] = xy(tile); return Math.max(-1, Math.min(1, (x - 16) / 16)); };
+
+function onCue(c) {
+  const ctrl = S.ctrl;
+  if (!ctrl) return;
+  const role = ctrl.role();
+  const now = performance.now();
+  switch (c.type) {
+    case 'cast': {
+      const start = Math.max(now, ...S.beams.map((b) => b.t0 + 600));
+      S.beams.push({ centerDeg: c.cast.centerDeg, band: c.cast.band, t0: start, dur: 1500, seed: c.cast.id });
+      setTimeout(() => audio.play('gaze'), Math.max(0, start - now));
+      if (role === 'prisoners' && c.cast.touched?.some((pid) => ctrl.humanPids.has(pid)) && !c.cast.spotted.length) setTimeout(() => toast('The light passes over you…'), start - now + 400);
+      break;
+    }
+    case 'clues': {
+      c.clues.forEach((cl, k) => setTimeout(() => {
+        const name = cl.kind === 'door' ? 'door_creak' : cl.kind === 'smash' ? 'smash' : cl.kind === 'pry' ? 'pry' : cl.kind === 'pick' ? 'lock_pick' : 'step';
+        audio.play(name, { surface: cl.surface, pan: cl.tile !== null ? panFor(cl.tile) : 0, intensity: 0.8 });
+        if (cl.kind === 'smash') toast(`Glass breaks — ${cl.exact ? 'you saw where' : sectorLabel(cl.sector)}`);
+      }, (c.replay ? 400 : 0) + k * 240));
+      break;
+    }
+    case 'spotted': setTimeout(() => { audio.play('spotted'); toast(`${pName(c.pid)} spotted!`, true); }, c.replay ? 900 : 300); break;
+    case 'caught': setTimeout(() => { audio.play('caught'); toast(`${pName(c.pid)} caught — dragged to Solitary`, true); }, c.replay ? 1100 : 400); break;
+    case 'escape': audio.play('escape'); toast(`${pName(c.pid)} escaped via the ${c.via}!`); break;
+    case 'rescue': audio.play('unlock'); toast(`${pName(c.pid)} is free!`); break;
+    case 'unlock': audio.play('unlock', { pan: panFor(c.tile) }); break;
+    case 'door': audio.play(c.kind === 'cell' || c.kind === 'solitary' ? 'door_bars' : 'door_creak', { pan: panFor(c.tile), intensity: 0.5 }); break;
+    case 'smash': if (role !== 'watcher') audio.play('smash', { pan: panFor(c.tile) }); break;
+    case 'voice': audio.play('voice'); toast(`“I see you in ${sectorLabel(c.sector)}.”`, true); break;
+    case 'lockdown': audio.play('lockdown'); toast('LOCKDOWN', true); break;
+    case 'floodlight': audio.play('floodlight'); break;
+    case 'step': if (c.mine) audio.play('step', { surface: c.surface, pan: panFor(c.tile), intensity: c.gait === 'sneak' ? 0.35 : c.gait === 'run' ? 1 : 0.65 }); break;
+    case 'pickup': audio.play('pickup'); break;
+    case 'phase': audio.setMusicMood(c.phase === 'watcher' ? (role === 'watcher' ? 'watcher' : 'tense') : 'prisoners'); break;
+    case 'yourTurn':
+      audio.play('turn_start');
+      if (ctrl.both || ctrl.humanPids.size > 1) toast(c.side === 'watcher' ? 'Watcher, your move' : `${pName(c.pid)}, your move`);
+      if (c.side === 'prisoners') { const p = ctrl.me(); if (p) renderer.centerOn(p.tile); }
+      break;
+    case 'gate': audio.play('pass_device'); showGate(c.to); break;
+    case 'error': audio.play('ui_error'); break;
+    case 'over':
+      audio.play(c.winner === 'prisoners' ? 'escape' : 'dawn');
+      S.resultsTimer = setTimeout(showResults, S.cfg?.fast ? 100 : 1600);
+      break;
+  }
+}
+
+function showGate(to) {
+  if (S.gate) S.gate.remove();
+  S.gate = gateScreen(to, () => {
+    S.gate.remove(); S.gate = null;
+    S.ctrl.passGate();
+    audio.setMusicMood(S.ctrl.role() === 'watcher' ? 'watcher' : 'prisoners');
+    setFocusRoot(S.hud.querySelector('.panel'));
+  });
+  app.appendChild(S.gate);
+  setFocusRoot(S.gate);
+}
+
+function showResults() {
+  if (!S.ctrl) return;
+  const v = viewFor(S.ctrl.game, 'spectator');
+  const scr = resultsScreen(v, S.cfg, (go) => {
+    audio.play('ui_select');
+    if (go === 'menu') showMenu();
+    else if (go === 'again') { const cfg = { ...S.cfg, seed: (S.cfg.seed * 7 + 13) % 1000000 }; endGame(); startGame(cfg); }
+    else if (go === 'reveal') { clearScreen(); S.reveal = true; S.dirty = true; toast('Tap ☰ for the menu'); }
+  });
+  S.modal = null;
+  showScreen(scr);
+}
+
+// ---------- HUD clicks ----------
+function onHudClick(e) {
+  const b = e.target.closest('[data-act]');
+  if (!b || b.disabled || !S.ctrl) return;
+  const ctrl = S.ctrl, a = b.dataset.act, arg = b.dataset.arg;
+  audio.play('ui_select');
+  switch (a) {
+    case 'pause': openPause(); return;
+    case 'recenter': renderer.resetCamera(); break;
+    case 'gait': ctrl.do({ type: 'gait', gait: arg }); break;
+    case 'interact': { const o = ctrl.interactions()[+arg]; if (o) ctrl.do(o.a); break; }
+    case 'skill': prisonerSkill(); break;
+    case 'item': itemMenu(arg); break;
+    case 'choice': { const o = ctrl.ui.choices[+arg]; ctrl.ui.mode = 'idle'; if (o?.run) o.run(); else if (o?.a) ctrl.do(o.a); break; }
+    case 'cancel': ctrl.ui.mode = 'idle'; ctrl.ui.skill = null; ctrl.ui.preview = null; break;
+    case 'steady': ctrl.do({ type: 'steady' }); break;
+    case 'undo': ctrl.undo(); break;
+    case 'end': endTurnPressed(); break;
+    case 'rotate': ctrl.do({ type: 'rotate', delta: +arg }); break;
+    case 'commit': ctrl.do({ type: 'commit' }); break;
+    case 'band': ctrl.ui.band = +arg; break;
+    case 'side': ctrl.ui.side = +arg; break;
+    case 'wskill': selectWatcherSkill(arg); break;
+    case 'cast': castWatcherSkill(); break;
+    case 'pass': passPressed(); break;
+    case 'clue': { const id = +arg; ctrl.ui.clueSel = ctrl.ui.clueSel === id ? null : id; break; }
+    case 'toggleClues': ctrl.ui.cluesOpen = !ctrl.ui.cluesOpen; break;
+  }
+  S.dirty = true;
+}
+
+function choose(title, choices) {
+  const ctrl = S.ctrl;
+  ctrl.ui.mode = 'choose'; ctrl.ui.chooseTitle = title; ctrl.ui.choices = choices;
+  S.dirty = true;
+  requestAnimationFrame(() => { updateHud(S.hud, ctrl); setFocusRoot(S.hud.querySelector('.panel')); });
+}
+function prisonerSkill() {
+  const ctrl = S.ctrl, p = ctrl.me();
+  if (!p || !ctrl.humanCanAct()) return;
+  if (p.skill.charges < 1) { ctrl.say('Recharging.', true); audio.play('ui_error'); return; }
+  const opts = ctrl.skillOptions();
+  if (!opts.length) { ctrl.say('Nothing to use it on here.', true); audio.play('ui_error'); return; }
+  if (opts.length === 1 && opts[0].a) { ctrl.do(opts[0].a); return; }
+  if (opts.length === 1 && opts[0].target) { startTargeting('skill'); return; }
+  choose('Use where?', opts);
+}
+function startTargeting(source) {
+  const ctrl = S.ctrl;
+  ctrl.ui.mode = 'target'; ctrl.ui.targetSource = source; ctrl.ui.cursor = ctrl.me().tile;
+  S.dirty = true;
+}
+function itemMenu(kind) {
+  const ctrl = S.ctrl;
+  const list = [{ label: `Drop ${ITEMS[kind].name}`, a: { type: 'drop', item: kind } }];
+  if (kind === 'pebbles') list.unshift({ label: 'Throw pebbles…', run: () => startTargeting('pebbles') });
+  if (kind === 'mirror') list.unshift({ label: 'Check the mirror', a: { type: 'mirror' } });
+  if (kind === 'scrap' && ctrl.me()?.archetype === 'tinker') list.unshift({ label: 'Craft a lockpick', a: { type: 'craft' } });
+  choose(ITEMS[kind].desc, list);
+}
+function endTurnPressed() {
+  const ctrl = S.ctrl;
+  const now = performance.now();
+  if (ctrl.ui.armedEnd > now) { ctrl.ui.armedEnd = 0; ctrl.do({ type: 'end' }); }
+  else { ctrl.ui.armedEnd = now + 1600; ctrl.say('Press End turn again to confirm.'); setTimeout(() => (S.dirty = true), 1700); }
+}
+function passPressed() {
+  const ctrl = S.ctrl;
+  const now = performance.now();
+  if (ctrl.ui.armedEnd > now) { ctrl.ui.armedEnd = 0; ctrl.do({ type: 'pass' }); }
+  else { ctrl.ui.armedEnd = now + 1600; ctrl.say('Press Pass again to skip your skill this round.'); }
+}
+function selectWatcherSkill(id) {
+  const ctrl = S.ctrl, v = ctrl.prevView;
+  const sk = v?.watcher?.skills?.[id];
+  if (!sk) return;
+  if (sk.charges < 1) { ctrl.say(`${sk.name} is recharging (${sk.label}).`, true); audio.play('ui_error'); return; }
+  ctrl.ui.skill = id; ctrl.say('');
+  if (['voice', 'floodlight', 'echo', 'lockdown'].includes(id) && ctrl.ui.cursor < 0) ctrl.ui.cursor = ctrl.defaultCursorFor(id);
+  S.dirty = true;
+}
+function castWatcherSkill() {
+  const ctrl = S.ctrl;
+  if (!ctrl.ui.skill) return;
+  const id = ctrl.ui.skill;
+  const r = ctrl.do({ type: 'skill', id, params: ctrl.skillParams() });
+  if (r.ok) { ctrl.ui.skill = null; if (id === 'echo') audio.play('echo'); }
+}
+
+// ---------- intents ----------
+const DIR = { up: 'N', down: 'S', left: 'W', right: 'E' };
+onIntent((name, arg) => {
+  if (name === 'device') { S.dirty = true; return; }
+  if (S.mode === 'splash') { if (name === 'any') { leaveSplash(); S.swallowUntil = performance.now() + 350; } return; }
+  if (performance.now() < (S.swallowUntil || 0)) return; // the press that left the splash must not also click the menu
+  // Gamepad presses may not count as a user gesture for audio; any later key or tap retries.
+  if (name === 'any') { audio.unlock(); return; }
+  // top layer first: gate, modal, menu screens
+  if (S.gate) {
+    if (name === 'confirm') S.gate.holdBegin();
+    return;
+  }
+  const layer = S.modal || (S.mode !== 'game' || !S.ctrl ? S.screen : null) || (S.screen && S.ctrl ? S.screen : null);
+  if (layer) {
+    if (['up', 'down', 'left', 'right'].includes(name)) { if (moveFocus(name)) audio.play('ui_move'); return; }
+    if (name === 'confirm') { activateFocus(); return; }
+    if (name === 'back' || name === 'pause') {
+      const back = layer.querySelector('[data-act="back"],[data-act="close"],[data-go="resume"]');
+      if (back) back.click(); else if (S.modal) closeModal();
+      return;
+    }
+    if (name === 'prev' || name === 'next') { const hb = layer.querySelector(`[data-act="${name}"]`); if (hb && !hb.disabled) hb.click(); }
+    return;
+  }
+  if (S.mode !== 'game' || !S.ctrl) return;
+  gameIntent(name, arg);
+  S.dirty = true;
+});
+
+function gameIntent(name, arg) {
+  const ctrl = S.ctrl;
+  if (name === 'pause') { openPause(); return; }
+  if (name === 'info') { showHowto(); return; }
+  if (name === 'pan') { renderer.pan(arg.dx, arg.dy); return; }
+  if (name === 'zoom') { renderer.zoomBy(arg.factor, arg.x, arg.y); return; }
+  if (S.reveal) return;
+  if (!ctrl.humanCanAct()) return;
+  if (ctrl.actorSide() === 'prisoners') prisonerIntent(name, arg);
+  else watcherIntent(name, arg);
+}
+
+function moveCursor(dir, step = 1) {
+  const ctrl = S.ctrl;
+  const [x, y] = xy(Math.max(0, ctrl.ui.cursor));
+  const d = { N: [0, -1], S: [0, 1], W: [-1, 0], E: [1, 0] }[dir];
+  const nx = Math.max(0, Math.min(SIZE - 1, x + d[0] * step)), ny = Math.max(0, Math.min(SIZE - 1, y + d[1] * step));
+  ctrl.ui.cursor = idx(nx, ny);
+  audio.play('ui_move');
+}
+
+function prisonerIntent(name, arg) {
+  const ctrl = S.ctrl, ui = ctrl.ui;
+  if (ui.mode === 'choose') {
+    if (['up', 'down', 'left', 'right'].includes(name)) { moveFocus(name); return; }
+    if (name === 'confirm') { const f = focused(); if (f) f.click(); return; }
+    if (name === 'back') { ui.mode = 'idle'; return; }
+    return;
+  }
+  if (ui.mode === 'target') {
+    if (DIR[name]) { moveCursor(DIR[name]); return; }
+    if (name === 'tap') { const t = renderer.tileAt(arg.x, arg.y); if (t >= 0) { ui.cursor = t; } else return; }
+    if (name === 'confirm' || name === 'tap') {
+      const r = ctrl.do(ui.targetSource === 'pebbles' ? { type: 'throw', target: ui.cursor } : { type: 'skill', target: ui.cursor });
+      if (r.ok) { ui.mode = 'idle'; audio.play('decoy'); ui.cursor = ctrl.me()?.tile ?? -1; }
+      return;
+    }
+    if (name === 'back') { ui.mode = 'idle'; ui.cursor = ctrl.me()?.tile ?? -1; return; }
+    return;
+  }
+  if (DIR[name]) { ui.preview = null; ctrl.do({ type: 'move', dir: DIR[name] }); const p = ctrl.me(); if (p) ui.cursor = p.tile; return; }
+  switch (name) {
+    case 'tap': {
+      const t = renderer.tileAt(arg.x, arg.y);
+      if (t < 0) return;
+      if (ui.preview && ui.preview.goal === t) { ctrl.walk(ui.preview.path); ui.preview = null; return; }
+      const path = ctrl.pathTo(t);
+      if (!path || !path.length) { ctrl.say(t === ctrl.me()?.tile ? 'That is you.' : 'No way there this turn.', true); ui.preview = null; return; }
+      ui.preview = { goal: t, path };
+      const cost = path.at(-1).cost;
+      ctrl.say(path.at(-1).ok ? `Route: ${cost} movement. Tap again to go.` : `Too far this turn (${cost}). Tap again to go as far as you can.`);
+      return;
+    }
+    case 'confirm': {
+      const opts = ctrl.interactions();
+      if (!opts.length) { ctrl.say('Nothing to work on here. Walk up to a lock, window or grate.'); return; }
+      if (opts.length === 1) ctrl.do(opts[0].a); else choose('Interact', opts);
+      return;
+    }
+    case 'skill': prisonerSkill(); return;
+    case 'item': {
+      const p = ctrl.me();
+      if (!p?.items.length) { ctrl.say('You carry nothing.', true); return; }
+      if (p.items.length === 1) itemMenu(p.items[0]);
+      else choose('Items', p.items.map((k) => ({ label: ITEMS[k].name, run: () => itemMenu(k) })));
+      return;
+    }
+    case 'prev': case 'next': {
+      const p = ctrl.me(); if (!p) return;
+      const order = ['sneak', 'walk', 'run'];
+      const k = Math.max(0, Math.min(2, order.indexOf(p.gait) + (name === 'next' ? 1 : -1)));
+      ctrl.do({ type: 'gait', gait: order[k] });
+      return;
+    }
+    case 'back': ctrl.undo(); return;
+    case 'rtrig': case 'end': endTurnPressed(); return;
+    case 'ltrig': renderer.resetCamera(); return;
+  }
+}
+
+function watcherIntent(name, arg) {
+  const ctrl = S.ctrl, ui = ctrl.ui, w = ctrl.prevView?.watcher;
+  if (!w) return;
+  if (!w.committed) {
+    if (name === 'left' || name === 'prev') ctrl.do({ type: 'rotate', delta: -1 });
+    else if (name === 'right' || name === 'next') ctrl.do({ type: 'rotate', delta: 1 });
+    else if (name === 'up' || name === 'rtrig') ui.band = Math.min(2, ui.band + 1);
+    else if (name === 'down' || name === 'ltrig') ui.band = Math.max(0, ui.band - 1);
+    else if (name === 'confirm') ctrl.do({ type: 'commit' });
+    else if (name === 'tap') {
+      const t = renderer.tileAt(arg.x, arg.y);
+      if (t < 0) return;
+      const [x, y] = xy(t);
+      const h = Math.round(angleOf(x, y) / 45) % 8;
+      const d = Math.min(Math.abs(h - w.heading) % 8, 8 - (Math.abs(h - w.heading) % 8));
+      if (d <= 2) ctrl.do({ type: 'face', heading: h }); else ctrl.say('You can turn at most 90° this round.', true);
+      ui.band = BANDS.findIndex((b) => radiusOf(x, y) >= b.r0 && radiusOf(x, y) < b.r1);
+      if (ui.band < 0) ui.band = 2;
+    }
+    return;
+  }
+  const order = Object.keys(w.skills);
+  const aiming = ['voice', 'floodlight', 'echo', 'lockdown'].includes(ui.skill);
+  if (name === 'slot') { if (order[arg]) selectWatcherSkill(order[arg]); return; }
+  if (name === 'skill' || (!aiming && (name === 'up' || name === 'down'))) {
+    const avail = order.filter((id) => w.skills[id].charges > 0);
+    if (!avail.length) { ctrl.say('Nothing charged. Pass this round.', true); return; }
+    const k = avail.indexOf(ui.skill);
+    selectWatcherSkill(avail[(k + (name === 'up' ? -1 : 1) + avail.length) % avail.length]);
+    audio.play('ui_move');
+    return;
+  }
+  if (aiming && DIR[name]) { moveCursor(DIR[name], 2); return; }
+  if (ui.skill === 'feint' && (name === 'left' || name === 'right')) { ui.side = name === 'left' ? -1 : 1; return; }
+  if (name === 'ltrig' || name === 'prev') { ui.band = Math.max(0, ui.band - 1); return; }
+  if (name === 'rtrig' && ui.skill) { ui.band = Math.min(2, ui.band + 1); return; }
+  if (name === 'next') { ui.band = Math.min(2, ui.band + 1); return; }
+  if (name === 'confirm') { if (ui.skill) castWatcherSkill(); else ctrl.say('Pick a skill first (X or 1–6), or Pass.'); return; }
+  if (name === 'back') { ui.skill = null; return; }
+  if (name === 'end' || (name === 'rtrig' && !ui.skill)) { passPressed(); return; }
+  if (name === 'tap') {
+    const t = renderer.tileAt(arg.x, arg.y);
+    if (t < 0) return;
+    if (aiming) { ui.cursor = t; return; }
+    if (ui.skill === 'gaze' || ui.skill === 'feint') {
+      const [x, y] = xy(t);
+      const b = BANDS.findIndex((bb) => radiusOf(x, y) >= bb.r0 && radiusOf(x, y) < bb.r1);
+      if (b >= 0) ui.band = b;
+      if (ui.skill === 'feint') { const rel = ((angleOf(x, y) - w.heading * 45 + 540) % 360) - 180; ui.side = rel < 0 ? -1 : 1; }
+    }
+  }
+}
+
+// ---------- frame loop ----------
+function frame(t) {
+  requestAnimationFrame(frame);
+  const ctrl = S.ctrl;
+  if (S.gate && !(isPadHeld(0) || isKeyHeld('Space') || isKeyHeld('Enter')) && lastDevice() !== 'touch' && lastDevice() !== 'pointer') S.gate.holdCancel();
+  if (!ctrl) { if (S.mode !== 'splash') renderer.draw({ view: null }); return; }
+  ctrl.update(t);
+  if (S.dirty && S.hud) { updateHud(S.hud, ctrl); S.dirty = false; }
+  const role = ctrl.role();
+  let v = ctrl.prevView;
+  if (S.reveal) v = viewFor(ctrl.game, 'prisoners');
+  const ui = {};
+  if (role === 'watcher' && !S.reveal) {
+    Object.assign(ui, ctrl.watcherPreview());
+    if (['voice', 'floodlight', 'echo', 'lockdown'].includes(ctrl.ui.skill)) ui.cursor = ctrl.ui.cursor;
+    if (ctrl.ui.clueSel !== null) {
+      const c = v.clues.find((q) => q.id === ctrl.ui.clueSel);
+      if (c) ui.candidates = c.exact ? [c.tile] : candidateTiles(v, c);
+    }
+  } else if (v) {
+    if (ctrl.ui.mode === 'target') ui.cursor = ctrl.ui.cursor;
+    if (ctrl.ui.preview) ui.path = ctrl.ui.preview.path;
+    if (v.phase === 'prisoners') ui.lastCasts = (v.casts || []).filter((c) => c.round === v.round - 1);
+  }
+  S.beams = S.beams.filter((b) => t < b.t0 + b.dur);
+  ui.beams = S.beams;
+  renderer.draw({ view: v, role: S.reveal ? 'prisoners' : role, ui, t });
+  // Dread vignette & heartbeat for the human prisoner on the clock
+  if (S.vignette) {
+    let dread = 0, hunted = false;
+    if (role === 'prisoners' && v && !S.reveal) {
+      const mine = v.prisoners.filter((p) => ctrl.humanPids.has(p.id) && p.status === 'free');
+      const cur = mine.find((p) => p.id === v.turnPid) || mine[0];
+      if (cur) { dread = cur.dread; hunted = cur.hunted > 0; }
+    }
+    const k = dread / 5;
+    const pulse = hunted ? 0.5 + 0.5 * Math.sin(t / 160) : 1;
+    S.vignette.style.boxShadow = `inset 0 0 ${80 + k * 120}px ${k * 60}px rgba(160,20,20,${(0.15 + k * 0.45) * pulse * (dread > 0 || hunted ? 1 : 0)})`;
+    audio.setDread(dread);
+  }
+}
+requestAnimationFrame(frame);
+
+function candidateTiles(v, c) {
+  const out = [];
+  for (let i = 0; i < v.map.type.length; i++) {
+    const [x, y] = xy(i);
+    if (v.map.surf[i] === c.surface && (v.map.type[i] === 1 || v.map.type[i] === 10 || v.map.type[i] === 12) && sectorOfTile(x, y) === c.sector) out.push(i);
+  }
+  return out;
+}

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Opticon Audio Preview</title>
+<style>
+  :root { --bg: #0b0d10; --panel: #151a20; --line: #2a323c; --ink: #d9dee4; --dim: #8a94a0; --accent: #e8c46a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--ink); font: 14px/1.4 system-ui, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; letter-spacing: 0.08em; }
+  p { color: var(--dim); margin: 0 0 16px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--dim); margin: 0 0 8px; }
+  .grid { display: flex; flex-wrap: wrap; gap: 6px; }
+  button { background: #1f262e; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font: inherit; cursor: pointer; }
+  button:hover, button:focus-visible { border-color: var(--accent); outline: none; }
+  button.on { background: var(--accent); color: #111; }
+  label { display: inline-flex; align-items: center; gap: 6px; margin: 0 12px 6px 0; }
+  input[type=range] { width: 120px; }
+  select { background: #1f262e; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
+  #status { color: var(--accent); }
+</style>
+</head>
+<body>
+<h1>OPTICON audio preview</h1>
+<p>All sounds are synthesised live with WebAudio. Click <b>Unlock</b> first. <span id="status">locked</span></p>
+
+<section>
+  <h2>Engine</h2>
+  <div class="grid">
+    <button id="unlock">Unlock</button>
+    <button id="music">Music</button>
+    <select id="mood"><option>menu</option><option>prisoners</option><option>watcher</option><option>tense</option></select>
+    <button id="ambience">Ambience</button>
+    <button id="mute">Mute</button>
+  </div>
+  <div style="margin-top:8px">
+    <label>Dread <input id="dread" type="range" min="0" max="5" step="1" value="0"> <span id="dreadv">0</span></label>
+    <span id="vols"></span>
+  </div>
+</section>
+
+<section>
+  <h2>Steps</h2>
+  <div class="grid" id="steps"></div>
+  <label style="margin-top:8px">Pan <input id="pan" type="range" min="-1" max="1" step="0.1" value="0"></label>
+  <label>Intensity <input id="intensity" type="range" min="0" max="1" step="0.05" value="1"></label>
+</section>
+
+<section>
+  <h2>One-shots</h2>
+  <div class="grid" id="sfx"></div>
+</section>
+
+<script type="module">
+  import { audio } from '/src/audio/engine.js';
+  import { SURFACES } from '/src/audio/sfx.js';
+
+  const $ = (id) => document.getElementById(id);
+  const opts = () => ({ pan: Number($('pan').value), intensity: Number($('intensity').value) });
+  const btn = (label, fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = fn; return b; };
+
+  for (const s of SURFACES) $('steps').append(btn(s, () => audio.play('step', { ...opts(), surface: s })));
+  for (const n of audio.names()) if (n !== 'step') $('sfx').append(btn(n, () => audio.play(n, opts())));
+
+  for (const bus of ['master', 'sfx', 'music', 'ambience']) {
+    const l = document.createElement('label');
+    l.textContent = bus + ' ';
+    const r = Object.assign(document.createElement('input'), { type: 'range', min: 0, max: 1, step: 0.05, value: audio.getVolume(bus) });
+    r.oninput = () => audio.setVolume(bus, Number(r.value));
+    l.append(r);
+    $('vols').append(l);
+  }
+
+  $('unlock').onclick = () => { $('status').textContent = audio.unlock() ? 'unlocked' : 'WebAudio unavailable'; };
+  let musicOn = false, ambOn = false;
+  $('music').onclick = (e) => { musicOn = !musicOn; musicOn ? audio.startMusic() : audio.stopMusic(); e.target.classList.toggle('on', musicOn); };
+  $('ambience').onclick = (e) => { ambOn = !ambOn; ambOn ? audio.startAmbience() : audio.stopAmbience(); e.target.classList.toggle('on', ambOn); };
+  $('mood').onchange = (e) => audio.setMusicMood(e.target.value);
+  $('mute').classList.toggle('on', audio.isMuted());
+  $('mute').onclick = (e) => { audio.setMuted(!audio.isMuted()); e.target.classList.toggle('on', audio.isMuted()); };
+  $('dread').oninput = (e) => { audio.setDread(Number(e.target.value)); $('dreadv').textContent = e.target.value; };
+
+  window.audio = audio; // for console poking and the smoke test
+</script>
+</body>
+</html>
