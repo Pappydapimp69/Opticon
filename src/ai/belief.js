@@ -59,7 +59,7 @@ export function mapInfo(map) {
   }
   const DIRN = ['E', 'W', 'S', 'N'];
   mi = {
-    type, stand, exitT, nb, crateAdj, ang, rad, sec, oct, ring, open, beam, wedge, DIRN, SECTORS: SECTOR_COUNT,
+    type, stand, exitT, nb, crateAdj, ang, rad, sec, oct, ring, open, beam, wedge, DIRN, SECTORS: SECTOR_COUNT, size: SIZE,
     standList: Int32Array.from(standList), bunks, perim,
     gate: map.gate, chute: map.chute, sewer: map.sewer, perimWindows: map.perimWindows,
     solDoor: map.solitary ? map.solitary.door : -1, solInterior: map.solitary ? map.solitary.interior : [],
