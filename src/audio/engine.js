@@ -10,10 +10,17 @@
 // are wanted) are still remembered, and music/ambience/heartbeat start on unlock if
 // they were asked for. One-shot play() calls before unlock are dropped, not queued.
 //
+// Scenes: setScene('menu') is the menu score and outdoor rain; setScene('game') crossfades to
+// a sparse percussive score layered by setIntensity(), with weather and walls from
+// setEnvironment({ rain, indoor }). One-shots take opts.muffle / opts.distance for walls.
+//
 // Hidden information: this module takes only sound names and options. It never reads
 // game state; callers decide what each viewer may hear (src/core/view.js).
 
-import { RECIPES, RECIPE_NAMES, makeKit, makeNoiseBuffer, heartbeat, drip, mtof, rand, pick, env, swell } from './sfx.js';
+import {
+  RECIPES, RECIPE_NAMES, DISTANCE_AWARE, RECIPE_BUS, makeKit, makeNoiseBuffer, heartbeat, drip,
+  thunderDelay, mtof, rand, pick, env, swell, bell, burst, tone,
+} from './sfx.js';
 
 const STORE_KEY = 'opticon.audio';
 const BUSES = ['master', 'sfx', 'music', 'ambience'];
@@ -26,6 +33,9 @@ const MAX_VOICES = 48;      // one-shot SFX cap; extra plays are dropped
 const SMOOTH = 0.05;        // setTargetAtTime constant for volume changes
 
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
+const num01 = (v, d) => (Number.isFinite(v) ? clamp01(v) : d);
+const sstep = (a, b, x) => { const u = clamp01((x - a) / (b - a)); return u * u * (3 - 2 * u); };
+const OPEN_HZ = 18000;
 const busGain = (v) => v * v; // slider position -> gain (rough perceptual curve)
 
 // ---- persisted settings -----------------------------------------------------------
@@ -103,8 +113,18 @@ function build() {
   const master = ctx.createGain();
   master.gain.value = settings.muted ? 0 : busGain(settings.master);
   master.connect(comp);
-  const mk = (b) => { const g = ctx.createGain(); g.gain.value = busGain(settings[b]); g.connect(master); return g; };
-  nodes = { comp, master, sfx: mk('sfx'), music: mk('music'), ambience: mk('ambience') };
+  const mk = (b, dest = master) => { const g = ctx.createGain(); g.gain.value = busGain(settings[b]); g.connect(dest); return g; };
+  // music and ambience pass through "indoor" lowpasses (wide open in the menu scene)
+  const lp = () => {
+    const f = ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = OPEN_HZ;
+    f.Q.value = 0.5;
+    f.connect(master);
+    return f;
+  };
+  const musicLP = lp(), ambLP = lp();
+  nodes = { comp, master, musicLP, ambLP, sfx: mk('sfx'), music: mk('music', musicLP), ambience: mk('ambience', ambLP) };
   noiseBuf = makeNoiseBuffer(ctx, 3);
   return true;
 }
@@ -129,7 +149,10 @@ function tick() {
   if (!ready()) return;
   try {
     const now = ctx.currentTime;
-    if (music.on) scheduleMusic(now);
+    const dt = Math.max(0, Math.min(5, now - music.lastT));
+    music.lastT = now;
+    music.intSmooth += (music.intensity - music.intSmooth) * (1 - Math.exp(-dt / 1.6)); // ~1.6 s smoothing
+    if (music.on && music.graph) scheduleMusic(now);
     if (heart.level >= 2) scheduleHeart(now);
     if (amb.on) scheduleAmbience(now);
   } catch (e) {
@@ -191,7 +214,8 @@ const CHORDS = {
 const NEXT = { i: ['VI', 'iv', 'bII', 'VI'], VI: ['iv', 'V', 'i'], iv: ['V', 'i', 'bII'], V: ['i', 'i', 'VI'], bII: ['V', 'i'] };
 const BELL_NOTES = [69, 72, 74, 76, 79, 81, 84];
 
-const music = { on: false, mood: 'menu', next: 0, chord: 'i', graph: null };
+let scene = 'menu';
+const music = { on: false, mood: 'menu', next: 0, chord: 'i', graph: null, menuNodes: null, beat: 0, intensity: 0, intSmooth: 0, lastT: 0 };
 
 function buildMusicGraph() {
   const m = MOODS[music.mood];
@@ -212,6 +236,7 @@ function buildMusicGraph() {
   // bells through a feedback delay
   const bells = ctx.createGain();
   bells.gain.value = 1;
+  music.menuNodes = { pad, lfoDepth, bells };
   const dl = ctx.createDelay(1.5);
   dl.delayTime.value = 0.48;
   const fb = ctx.createGain();
@@ -224,27 +249,34 @@ function buildMusicGraph() {
   dl.connect(fbLp).connect(fb).connect(dl);
   dl.connect(out);
   out.gain.setTargetAtTime(1.4, ctx.currentTime, 0.8);
-  return { out, pad, lfo, lfoDepth, bells, dl, fb, fbLp };
+  return { kind: 'menu', out, srcs: [lfo], all: [out, pad, lfo, lfoDepth, bells, dl, fb, fbLp] };
 }
 
 function applyMood() {
-  if (!music.graph) return;
-  const m = MOODS[music.mood];
+  const g = music.graph;
+  if (!g) return;
   const t = ctx.currentTime;
-  music.graph.pad.frequency.setTargetAtTime(m.cutoff, t, 1.5);
-  music.graph.lfoDepth.gain.setTargetAtTime(m.lfo, t, 1.5);
+  if (g.kind === 'game') { retuneGame(g, t); return; }
+  const m = MOODS[music.mood];
+  music.menuNodes.pad.frequency.setTargetAtTime(m.cutoff, t, 1.5);
+  music.menuNodes.lfoDepth.gain.setTargetAtTime(m.lfo, t, 1.5);
 }
 
 function scheduleMusic(now) {
   if (music.next < now) music.next = now + 0.1;
   while (music.next < now + MUSIC_AHEAD) {
-    scheduleBar(music.next);
-    music.next += MOODS[music.mood].bar;
+    if (music.graph.kind === 'game') {
+      gameBeat(music.next, music.beat++);
+      music.next += gameBeatSec();
+    } else {
+      scheduleBar(music.next);
+      music.next += MOODS[music.mood].bar;
+    }
   }
 }
 
 function scheduleBar(t) {
-  const g = music.graph;
+  const g = { ...music.menuNodes, out: music.graph.out };
   const m = MOODS[music.mood];
   const bar = m.bar;
   const [root, ...voicing] = CHORDS[music.chord];
@@ -309,11 +341,177 @@ function scheduleBar(t) {
   music.chord = pick(NEXT[music.chord]);
 }
 
+// ---- game score: sparse, cold, percussive ---------------------------------------------
+// A bowed drone, clock ticks, a low tom pulse, tension tremolo and a soft alarm. Layers
+// fade in with setIntensity(); setMusicMood() tints the drone. No chord progression.
+
+const GAME_TINT = {
+  prisoners: { root: 41.2, cutoff: 380, bow: 0.5, tick: 2200, tempo: 1.0, cluster: 45 },  // lower, closer
+  watcher:   { root: 110, cutoff: 1100, bow: 0.25, tick: 3400, tempo: 1.0, cluster: 69 }, // colder, higher
+  tense:     { root: 55, cutoff: 650, bow: 0.4, tick: 2700, tempo: 0.85, cluster: 57 },
+};
+const tintOf = () => GAME_TINT[music.mood] || GAME_TINT.prisoners;
+
+function layerLevels(x) {
+  return {
+    drone: 0.035 + 0.07 * x,
+    tick: sstep(0.25, 0.4, x),
+    pulse: sstep(0.28, 0.42, x),
+    tens: sstep(0.5, 0.68, x),
+    alarm: sstep(0.8, 0.92, x),
+  };
+}
+
+function gameBeatSec() {
+  const x = music.intSmooth;
+  return (x >= 0.85 ? 0.62 : x >= 0.6 ? 0.78 : 1.05) * tintOf().tempo;
+}
+
+function buildGameGraph() {
+  const tn = tintOf();
+  const t = ctx.currentTime;
+  const all = [];
+  const G = (v, dest) => { const g = ctx.createGain(); g.gain.value = v; if (dest) g.connect(dest); all.push(g); return g; };
+  const F = (type, f, q, dest) => {
+    const n = ctx.createBiquadFilter(); n.type = type; n.frequency.value = f; n.Q.value = q;
+    if (dest) n.connect(dest); all.push(n); return n;
+  };
+  const O = (type, f) => { const o = ctx.createOscillator(); o.type = type; o.frequency.value = f; all.push(o); return o; };
+
+  const out = G(0.0001, nodes.music);
+  const lv = layerLevels(music.intSmooth);
+  // bowed drone: two saws an octave apart plus band-passed noise "bow hair"
+  const droneGain = G(lv.drone, out);
+  const droneLP = F('lowpass', tn.cutoff, 1.2, droneGain);
+  const o1 = O('sawtooth', tn.root);
+  const o2 = O('sawtooth', tn.root * 2.006);
+  o1.connect(droneLP); o2.connect(droneLP);
+  const bowSrc = ctx.createBufferSource();
+  bowSrc.buffer = noiseBuf; bowSrc.loop = true; bowSrc.playbackRate.value = 0.7;
+  all.push(bowSrc);
+  const bowGain = G(tn.bow, droneLP);
+  const bowF = F('bandpass', tn.root * 6, 5, bowGain);
+  bowSrc.connect(bowF);
+  const lfo = O('sine', 0.05);
+  const lfoDepth = G(tn.cutoff * 0.4, droneLP.frequency);
+  lfo.connect(lfoDepth);
+  const lfo2 = O('sine', 0.13);
+  const bowAm = G(0.3, bowGain.gain);
+  lfo2.connect(bowAm);
+  // layer buses
+  const tick = G(lv.tick, out), pulse = G(lv.pulse, out), tens = G(lv.tens, out), alarm = G(lv.alarm, out);
+  // far bells through a feedback delay
+  const bells = G(1, out);
+  const dl = ctx.createDelay(1.5); dl.delayTime.value = 0.62; all.push(dl);
+  const fb = G(0.38);
+  const fbLp = F('lowpass', 2000, 0.7);
+  bells.connect(dl); dl.connect(fbLp).connect(fb).connect(dl); dl.connect(out);
+  const srcs = [o1, o2, bowSrc, lfo, lfo2];
+  for (const s of srcs) s.start(t);
+  out.gain.setTargetAtTime(1.4, t, 1.0); // ~3 s crossfade in
+  return { kind: 'game', out, srcs, all, o1, o2, droneLP, droneGain, bowF, bowGain, lfoDepth, tick, pulse, tens, alarm, bells };
+}
+
+function retuneGame(g, t) {
+  const tn = tintOf();
+  g.o1.frequency.setTargetAtTime(tn.root, t, 2);
+  g.o2.frequency.setTargetAtTime(tn.root * 2.006, t, 2);
+  g.droneLP.frequency.setTargetAtTime(tn.cutoff, t, 2);
+  g.lfoDepth.gain.setTargetAtTime(tn.cutoff * 0.4, t, 2);
+  g.bowF.frequency.setTargetAtTime(tn.root * 6, t, 2);
+  g.bowGain.gain.setTargetAtTime(tn.bow, t, 2);
+}
+
+function applyIntensity() {
+  const g = music.graph;
+  if (!g || g.kind !== 'game') return;
+  const t = ctx.currentTime;
+  const lv = layerLevels(music.intensity);
+  for (const key of ['drone', 'tick', 'pulse', 'tens', 'alarm']) {
+    const node = key === 'drone' ? g.droneGain : g[key];
+    node.gain.setTargetAtTime(lv[key], t, 1.2);
+  }
+}
+
+function gameBeat(t, n) {
+  const g = music.graph;
+  const x = music.intSmooth;
+  const tn = tintOf();
+  const beat = gameBeatSec();
+  if (x > 0.22) { // clock: tick-tock
+    const k = makeKit(ctx, g.tick, noiseBuf, t);
+    burst(k, { type: 'highpass', f: tn.tick * 1.5, d: 0.012, peak: 0.18 });
+    tone(k, { f: tn.tick * (n % 2 ? 0.75 : 1), d: 0.03, peak: 0.08 });
+    retire(k);
+  }
+  if (x > 0.25 && n % (x >= 0.6 ? 1 : 2) === 0) { // low tom
+    const k = makeKit(ctx, g.pulse, noiseBuf, t);
+    const accent = n % 4 === 0;
+    tone(k, { f: accent ? 95 : 88, f2: 52, d: 0.4, peak: accent ? 0.45 : 0.3, glideDur: 0.25 });
+    burst(k, { type: 'lowpass', f: 300, d: 0.05, peak: 0.15 });
+    retire(k);
+  }
+  if (n % 8 !== 0) return;
+  const phrase = beat * 8;
+  if (x > 0.45) { // tension strings: a tremolo cluster
+    const k = makeKit(ctx, g.tens, noiseBuf, t);
+    const bp = k.filter('bandpass', 1100, 1);
+    const trem = k.gain(0.5);
+    const lfo = k.osc('sine', 6 + 6 * x, t, phrase * 1.1);
+    const depth = k.gain(0.5);
+    lfo.connect(depth).connect(trem.gain);
+    const sw = k.gain();
+    swell(sw.gain, t, phrase * 0.3, 0.05, phrase * 0.4, phrase * 0.35);
+    for (const m of [0, 1, 6]) k.osc('sawtooth', mtof(tn.cluster + 12 + m), t, phrase * 1.1).connect(bp);
+    bp.connect(trem).connect(sw).connect(g.tens);
+    retire(k);
+  }
+  if (x > 0.78) { // soft two-tone alarm, low and rounded
+    const k = makeKit(ctx, g.alarm, noiseBuf, t);
+    const lp = k.filter('lowpass', 1400, 0.7);
+    lp.connect(g.alarm);
+    [415.3, 392].forEach((f, i) => {
+      const ti = t + i * beat * 2;
+      const gg = k.gain();
+      swell(gg.gain, ti, 0.25, 0.035, Math.max(0.05, beat * 2 - 0.6), 0.35);
+      k.osc('triangle', f, ti, beat * 2 + 0.1).connect(gg).connect(lp);
+    });
+    retire(k);
+  }
+  const r = Math.random();
+  if (r < 0.22) { // dissonant cluster swell
+    const k = makeKit(ctx, g.out, noiseBuf, t);
+    const lp = k.filter('lowpass', 700, 0.8);
+    const sw = k.gain();
+    swell(sw.gain, t, 2.5, 0.03, 0.5, 2.5);
+    for (const m of [0, 1, 6]) k.osc('sawtooth', mtof(tn.cluster + m), t, 5.6).connect(lp);
+    lp.connect(sw).connect(g.out);
+    retire(k);
+  } else if (r < 0.45) { // a far bell
+    const k = makeKit(ctx, g.bells, noiseBuf, t + rand(0, beat * 4));
+    bell(k, { f: mtof(pick([81, 82, 87, 88])), peak: 0.04, d: 3 });
+    retire(k);
+  }
+}
+
+function teardownGraph(g) {
+  for (const s of g.srcs || []) { try { s.stop(); } catch { /* ignore */ } }
+  for (const n of g.all || []) { try { n.disconnect(); } catch { /* ignore */ } }
+}
+
+function fadeOutGraph(g, tc, ms) {
+  const t = ctx.currentTime;
+  g.out.gain.cancelScheduledValues(t);
+  g.out.gain.setTargetAtTime(0, t, tc);
+  setTimeout(() => teardownGraph(g), ms)?.unref?.();
+}
+
 function startMusicNow() {
   if (!ready() || music.graph) return;
-  music.graph = buildMusicGraph();
+  music.graph = scene === 'game' ? buildGameGraph() : buildMusicGraph();
   music.next = ctx.currentTime + 0.1;
   music.chord = 'i';
+  music.beat = 0;
   ensureTimer();
 }
 
@@ -321,31 +519,55 @@ function stopMusicNow() {
   if (!ready() || !music.graph) return;
   const g = music.graph;
   music.graph = null;
-  const t = ctx.currentTime;
-  g.out.gain.cancelScheduledValues(t);
-  g.out.gain.setTargetAtTime(0, t, 0.4);
+  fadeOutGraph(g, 0.4, 2500);
   ensureTimer();
-  setTimeout(() => {
-    try { g.lfo.stop(); } catch { /* ignore */ }
-    for (const n of Object.values(g)) { try { n.disconnect(); } catch { /* ignore */ } }
-  }, 2500)?.unref?.();
+}
+
+/** Crossfade to the current scene's score (~3 s). */
+function swapScore() {
+  if (!ready() || !music.graph) return;
+  const g = music.graph;
+  music.graph = null;
+  fadeOutGraph(g, 1.0, 5000);
+  startMusicNow();
 }
 
 // ---- ambience -------------------------------------------------------------------------
 
-const amb = { on: false, graph: null, nextGust: 0, nextDrip: 0 };
+const amb = { on: false, graph: null, nextGust: 0, nextDrip: 0, nextPatter: 0 };
+const envState = { rain: 1, indoor: 0 };
+
+/** The menu always hears today's outdoor rain; the game hears setEnvironment(). */
+function effEnv() { return scene === 'menu' ? { rain: 1, indoor: 0 } : envState; }
+function roofLevel(e) { return e.rain * sstep(0.5, 0.9, e.indoor) * 1.4; }
+
+function applyEnv(tc = 0.7) {
+  if (!ready()) return;
+  const e = effEnv();
+  const t = ctx.currentTime;
+  nodes.ambLP.frequency.setTargetAtTime(OPEN_HZ * Math.pow(600 / OPEN_HZ, e.indoor), t, tc);
+  nodes.musicLP.frequency.setTargetAtTime(OPEN_HZ * Math.pow(2500 / OPEN_HZ, e.indoor), t, tc);
+  const g = amb.graph;
+  if (!g) return;
+  g.rainGain.gain.setTargetAtTime(e.rain, t, tc);
+  g.windGain.gain.setTargetAtTime(0.5 * (1 - e.rain), t, tc);
+  g.roofGain.gain.setTargetAtTime(roofLevel(e), t, tc);
+}
 
 function startAmbienceNow() {
   if (!ready() || amb.graph) return;
   const t = ctx.currentTime;
-  const out = ctx.createGain();
-  out.gain.value = 0.0001;
-  out.connect(nodes.ambience);
-  const gust = ctx.createGain();
-  gust.gain.value = 0.7;
-  gust.connect(out);
+  const e = effEnv();
+  const all = [];
   const srcs = [];
-  const layer = (type, f, q, v, rate, p) => {
+  const G = (v, dest) => { const g = ctx.createGain(); g.gain.value = v; if (dest) g.connect(dest); all.push(g); return g; };
+  const out = G(0.0001, nodes.ambience);
+  const rainGain = G(e.rain, out);
+  const gust = G(0.7, rainGain);
+  const windGain = G(0.5 * (1 - e.rain), out);
+  const windGust = G(0.6, windGain);
+  const roofGain = G(roofLevel(e), out);
+  const layer = (type, f, q, v, rate, p, dest) => {
     const s = ctx.createBufferSource();
     s.buffer = noiseBuf;
     s.loop = true;
@@ -354,44 +576,56 @@ function startAmbienceNow() {
     fl.type = type;
     fl.frequency.value = f;
     fl.Q.value = q;
-    const g = ctx.createGain();
-    g.gain.value = v;
+    const g = G(v);
     s.connect(fl).connect(g);
     let tail = g;
-    if (typeof ctx.createStereoPanner === 'function') {
+    if (p !== 0 && typeof ctx.createStereoPanner === 'function') {
       const pn = ctx.createStereoPanner();
       pn.pan.value = p;
       g.connect(pn);
       tail = pn;
-      srcs.push(pn);
+      all.push(pn);
     }
-    tail.connect(gust);
+    tail.connect(dest);
     s.start(t, Math.random() * (noiseBuf.duration - 0.1));
-    srcs.push(s, fl, g);
-    return s;
+    srcs.push(s);
+    all.push(s, fl);
   };
-  layer('bandpass', 2400, 0.4, 0.45, 1.0, -0.6);   // rain hiss, left
-  layer('bandpass', 2900, 0.4, 0.45, 0.97, 0.6);   // rain hiss, right
-  layer('lowpass', 320, 0.7, 0.6, 0.93, 0);        // rumble on roofs
+  layer('bandpass', 2400, 0.4, 0.45, 1.0, -0.6, gust);   // rain hiss, left
+  layer('bandpass', 2900, 0.4, 0.45, 0.97, 0.6, gust);   // rain hiss, right
+  layer('lowpass', 320, 0.7, 0.6, 0.93, 0, gust);        // rumble on roofs
+  layer('bandpass', 420, 0.5, 0.5, 0.6, 0, windGust);    // night wind
+  layer('bandpass', 190, 0.9, 0.5, 0.8, 0, roofGain);    // drumming on the roof overhead
   out.gain.setTargetAtTime(1, t, 1.2);
-  amb.graph = { out, gust, srcs };
+  amb.graph = { out, rainGain, gust, windGain, windGust, roofGain, srcs, all };
   amb.nextGust = t + 1;
   amb.nextDrip = t + rand(0.5, 2);
+  amb.nextPatter = t + 0.2;
   ensureTimer();
 }
 
 function scheduleAmbience(now) {
   const g = amb.graph;
   if (!g) return;
+  const e = effEnv();
   if (amb.nextGust < now) amb.nextGust = now + 0.1;
   while (amb.nextGust < now + AMB_AHEAD) {
     g.gust.gain.setTargetAtTime(rand(0.45, 1.0), amb.nextGust, rand(0.8, 2));
+    g.windGust.gain.setTargetAtTime(rand(0.25, 1.0), amb.nextGust, rand(1.5, 3));
     amb.nextGust += rand(2.5, 6);
   }
   if (amb.nextDrip < now) amb.nextDrip = now + 0.1;
   while (amb.nextDrip < now + AMB_AHEAD) {
     retire(drip(ctx, g.out, noiseBuf, amb.nextDrip, rand(0.5, 1)));
-    amb.nextDrip += rand(0.7, 3.5);
+    amb.nextDrip += rand(0.7, 3.5) * (1 + 3 * (1 - e.rain)); // rare drips when dry
+  }
+  if (roofLevel(e) < 0.02) { amb.nextPatter = now + 0.2; return; }
+  if (amb.nextPatter < now) amb.nextPatter = now + 0.05;
+  while (amb.nextPatter < now + AMB_AHEAD) {
+    const k = makeKit(ctx, g.roofGain, noiseBuf, amb.nextPatter);
+    burst(k, { type: 'lowpass', f: rand(350, 600), d: rand(0.015, 0.03), peak: rand(0.08, 0.25) });
+    retire(k);
+    amb.nextPatter += rand(0.06, 0.25);
   }
 }
 
@@ -403,13 +637,49 @@ function stopAmbienceNow() {
   g.out.gain.cancelScheduledValues(t);
   g.out.gain.setTargetAtTime(0, t, 0.4);
   ensureTimer();
-  setTimeout(() => {
-    for (const n of g.srcs) {
-      try { if (typeof n.stop === 'function') n.stop(); } catch { /* ignore */ }
-      try { n.disconnect(); } catch { /* ignore */ }
+  setTimeout(() => teardownGraph(g), 2500)?.unref?.();
+}
+
+function playRecipe(name, opts) {
+  if (!ready() || settings.muted) return false;
+  const recipe = RECIPES[name];
+  if (!recipe || activeVoices >= MAX_VOICES) return false;
+  try {
+    const o = opts || {};
+    const intensity = num01(o.intensity, 1);
+    const pan = Number.isFinite(o.pan) ? Math.max(-1, Math.min(1, o.pan)) : 0;
+    const muffle = num01(o.muffle, 0);
+    const selfDistance = DISTANCE_AWARE.has(name);
+    const distance = num01(o.distance, selfDistance ? 0.4 : 0);
+    const falloff = selfDistance ? 0 : distance;
+    const t = ctx.currentTime + 0.005;
+    const out = ctx.createGain();
+    out.gain.value = (0.2 + 0.8 * intensity) * (1 - 0.6 * muffle) * (1 - 0.75 * falloff);
+    const chain = [out];
+    if (muffle > 0 || falloff > 0) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 16000 * Math.pow(450 / 16000, muffle) * Math.pow(0.55, falloff);
+      lp.Q.value = 0.5;
+      chain.push(lp);
     }
-    try { g.gust.disconnect(); g.out.disconnect(); } catch { /* ignore */ }
-  }, 2500)?.unref?.();
+    if (pan !== 0 && typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = pan;
+      chain.push(p);
+    }
+    for (let i = 0; i < chain.length - 1; i++) chain[i].connect(chain[i + 1]);
+    chain[chain.length - 1].connect(nodes[RECIPE_BUS[name] || 'sfx']);
+    const k = makeKit(ctx, out, noiseBuf, t);
+    k.nodes.push(...chain);
+    recipe(k, { surface: typeof o.surface === 'string' ? o.surface : 'concrete', intensity, muffle, distance });
+    activeVoices++;
+    retire(k, 0.15, () => { activeVoices--; });
+    return true;
+  } catch (e) {
+    if (typeof console !== 'undefined') console.warn('[audio] play', name, e);
+    return false;
+  }
 }
 
 // ---- public API -----------------------------------------------------------------------
@@ -430,6 +700,8 @@ export const audio = {
       s.start(0);
       if (music.on) startMusicNow();
       if (amb.on) startAmbienceNow();
+      applyEnv(0.01);
+      applyIntensity();
       applyDread();
       return true;
     } catch (e) {
@@ -464,40 +736,59 @@ export const audio = {
   isMuted() { return settings.muted; },
 
   /**
-   * Fire a one-shot. opts: { surface, pan: -1..1, intensity: 0..1 (default 1) }.
+   * Fire a one-shot. opts:
+   *   surface   step surface ('concrete', 'grate', ...)
+   *   pan       -1..1
+   *   intensity 0..1, default 1
+   *   muffle    0..1, walls between listener and source: lowpass 16 kHz -> 450 Hz, gain x (1 - 0.6 muffle)
+   *   distance  0..1, extra falloff and a little more lowpass ('thunder' reads it itself)
    * Unknown names and calls before unlock are silent no-ops.
    */
   play(name, opts = {}) {
-    if (!ready() || settings.muted) return;
-    const recipe = RECIPES[name];
-    if (!recipe || activeVoices >= MAX_VOICES) return;
-    try {
-      const o = opts || {};
-      const intensity = Number.isFinite(o.intensity) ? clamp01(o.intensity) : 1;
-      const pan = Number.isFinite(o.pan) ? Math.max(-1, Math.min(1, o.pan)) : 0;
-      const t = ctx.currentTime + 0.005;
-      const out = ctx.createGain();
-      out.gain.value = 0.2 + 0.8 * intensity;
-      let head = out;
-      if (pan !== 0 && typeof ctx.createStereoPanner === 'function') {
-        const p = ctx.createStereoPanner();
-        p.pan.value = pan;
-        out.connect(p);
-        p.connect(nodes.sfx);
-        head = p;
-      } else {
-        out.connect(nodes.sfx);
-      }
-      const k = makeKit(ctx, out, noiseBuf, t);
-      k.nodes.push(out);
-      if (head !== out) k.nodes.push(head);
-      recipe(k, { surface: typeof o.surface === 'string' ? o.surface : 'concrete', intensity });
-      activeVoices++;
-      retire(k, 0.15, () => { activeVoices--; });
-    } catch (e) {
-      if (typeof console !== 'undefined') console.warn('[audio] play', name, e);
-    }
+    playRecipe(name, opts);
   },
+
+  /**
+   * Thunder after a lightning flash. opts: { distance 0..1 (default 0.4), muffle 0..1, pan }.
+   * Plays on the ambience bus, so indoor already muffles it. Returns the flash-to-crack
+   * delay in seconds, or 0 if nothing played (before unlock, muted).
+   */
+  thunder(opts = {}) {
+    const o = opts || {};
+    const distance = num01(o.distance, 0.4);
+    return playRecipe('thunder', { ...o, distance }) ? thunderDelay(distance) : 0;
+  },
+
+  /** 'menu' keeps the menu score and outdoor rain; 'game' crossfades (~3 s) to the in-game score. */
+  setScene(s) {
+    if ((s !== 'menu' && s !== 'game') || s === scene) return;
+    scene = s;
+    if (!ready()) return;
+    if (music.graph) swapScore();
+    applyEnv(1.0);
+  },
+
+  getScene() { return scene; },
+
+  /** Game-score tension 0..1 (smoothed): ~0 drone, 0.35 ticks and pulse, 0.6 tremolo strings, 0.85 alarm. */
+  setIntensity(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return;
+    music.intensity = clamp01(n);
+    if (ready()) applyIntensity();
+  },
+
+  getIntensity() { return music.intensity; },
+
+  /** Weather and walls for the game scene, smoothed ~2 s. { rain: 0..1, indoor: 0..1 }; omitted keys keep their value. */
+  setEnvironment(e = {}) {
+    if (!e || typeof e !== 'object') return;
+    envState.rain = num01(Number(e.rain), envState.rain);
+    envState.indoor = num01(Number(e.indoor), envState.indoor);
+    applyEnv(0.7);
+  },
+
+  getEnvironment() { return { ...envState }; },
 
   /** Heartbeat by dread 0..5: silent at 0-1, slow at 2, faster and louder up to 5. */
   setDread(level) {

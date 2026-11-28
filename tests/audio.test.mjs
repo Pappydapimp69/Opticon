@@ -8,7 +8,7 @@ const REQUIRED = [
   'step', 'door_creak', 'door_bars', 'lock_pick', 'unlock', 'smash', 'pry', 'lockdown',
   'gaze', 'feint', 'voice', 'echo', 'floodlight', 'spotted', 'caught', 'escape', 'pickup',
   'drop', 'ui_move', 'ui_select', 'ui_back', 'ui_error', 'turn_start', 'pass_device',
-  'dawn', 'splash_eye', 'decoy',
+  'dawn', 'splash_eye', 'decoy', 'thunder',
 ];
 const SURFACES = ['concrete', 'grate', 'gravel', 'puddle', 'glass', 'cloth', 'metal'];
 
@@ -24,7 +24,7 @@ class FakeParam {
   constructor(v = 0) { this._v = v; this.events = 0; }
   get value() { return this._v; }
   set value(v) { checkVal(v, 'param.value'); this._v = v; }
-  setValueAtTime(v, t) { checkVal(v, 'setValueAtTime'); checkTime(t, 'setValueAtTime'); this.events++; return this; }
+  setValueAtTime(v, t) { checkVal(v, 'setValueAtTime'); checkTime(t, 'setValueAtTime'); this.events++; this.set ??= v; return this; }
   linearRampToValueAtTime(v, t) { checkVal(v, 'linearRamp'); checkTime(t, 'linearRamp'); this.events++; return this; }
   exponentialRampToValueAtTime(v, t) {
     checkVal(v, 'expRamp'); checkTime(t, 'expRamp');
@@ -34,7 +34,7 @@ class FakeParam {
   setTargetAtTime(v, t, c) {
     checkVal(v, 'setTarget'); checkTime(t, 'setTarget');
     if (!(c > 0)) throw new RangeError(`setTarget time constant ${c}`);
-    this.events++; return this;
+    this.events++; this.target = v; return this;
   }
   cancelScheduledValues(t) { checkTime(t, 'cancel'); return this; }
 }
@@ -64,6 +64,7 @@ class FakeSource extends FakeNode {
 class FakeOsc extends FakeSource {
   constructor(ctx) {
     super(ctx);
+    ctx.stats.oscs.push(this);
     this.frequency = new FakeParam(440); this.detune = new FakeParam(0);
     enumProp(this, 'type', ['sine', 'square', 'sawtooth', 'triangle'], 'sine');
   }
@@ -76,6 +77,7 @@ class FakeGain extends FakeNode { constructor(ctx) { super(ctx); this.gain = new
 class FakeBiquad extends FakeNode {
   constructor(ctx) {
     super(ctx);
+    ctx.stats.biquads.push(this);
     this.frequency = new FakeParam(350); this.Q = new FakeParam(1); this.gain = new FakeParam(0);
     enumProp(this, 'type', ['lowpass', 'highpass', 'bandpass', 'lowshelf', 'highshelf', 'peaking', 'notch', 'allpass'], 'lowpass');
   }
@@ -93,7 +95,7 @@ class FakeComp extends FakeNode {
 class FakeAudioContext {
   constructor() {
     this.sampleRate = 48000; this.currentTime = 0; this.state = 'suspended';
-    this.stats = { created: 0, sources: [] };
+    this.stats = { created: 0, sources: [], oscs: [], biquads: [] };
     this.destination = new FakeNode(this);
     FakeAudioContext.last = this;
   }
@@ -114,13 +116,14 @@ class FakeAudioContext {
 // ---- tests (order matters: the "before unlock" checks run first) --------------------
 
 const { audio } = await import('../src/audio/engine.js');
-const { RECIPES, RECIPE_NAMES, makeKit, makeNoiseBuffer, heartbeat, drip } = await import('../src/audio/sfx.js');
+const { RECIPES, RECIPE_NAMES, makeKit, makeNoiseBuffer, heartbeat, drip, thunderDelay } = await import('../src/audio/sfx.js');
 
 test('engine imports in Node without window or AudioContext', () => {
   assert.equal(typeof window, 'undefined');
   assert.equal(typeof audio, 'object');
   for (const fn of ['unlock', 'setVolume', 'getVolume', 'setMuted', 'isMuted', 'play', 'setDread',
-    'startMusic', 'stopMusic', 'setMusicMood', 'startAmbience', 'stopAmbience']) {
+    'startMusic', 'stopMusic', 'setMusicMood', 'startAmbience', 'stopAmbience',
+    'thunder', 'setScene', 'getScene', 'setIntensity', 'getIntensity', 'setEnvironment', 'getEnvironment']) {
     assert.equal(typeof audio[fn], 'function', fn);
   }
 });
@@ -142,6 +145,20 @@ test('before unlock everything is a silent no-op', () => {
   audio.startAmbience(); audio.stopAmbience();
   audio.setMuted(true); assert.equal(audio.isMuted(), true);
   audio.setMuted(false); assert.equal(audio.isMuted(), false);
+  audio.play('step', { muffle: 0.8, distance: 0.5 });
+  assert.equal(audio.thunder({ distance: 0.2, muffle: 0.5 }), 0, 'thunder before unlock plays nothing');
+  assert.equal(audio.thunder(), 0);
+  audio.setScene('game'); assert.equal(audio.getScene(), 'game');
+  audio.setScene('bogus'); assert.equal(audio.getScene(), 'game');
+  audio.setScene('menu'); assert.equal(audio.getScene(), 'menu');
+  audio.setIntensity(3); assert.equal(audio.getIntensity(), 1);
+  audio.setIntensity(-1); assert.equal(audio.getIntensity(), 0);
+  audio.setIntensity('x'); assert.equal(audio.getIntensity(), 0);
+  audio.setEnvironment({ rain: 0.3 }); assert.deepEqual(audio.getEnvironment(), { rain: 0.3, indoor: 0 });
+  audio.setEnvironment({ indoor: 9 }); assert.deepEqual(audio.getEnvironment(), { rain: 0.3, indoor: 1 });
+  audio.setEnvironment(null); audio.setEnvironment({ rain: 'wet' });
+  assert.deepEqual(audio.getEnvironment(), { rain: 0.3, indoor: 1 });
+  audio.setEnvironment({ rain: 1, indoor: 0 });
   assert.equal(audio.isUnlocked(), false);
 });
 
@@ -179,10 +196,17 @@ test('every recipe builds a valid, bounded graph on a strict fake context', () =
       assert.ok(srcs.length > 0, `${name} makes sound`);
       assert.ok(srcs.every((s) => s.started && s.stopped), `${name}: every source started and stopped`);
       assert.ok(k.nodes.length <= 60, `${name}: ${k.nodes.length} nodes is too many`);
-      assert.ok(k.end > 0.25 && k.end < 6, `${name}: end ${k.end}`);
+      assert.ok(k.end > 0.25 && k.end < 10, `${name}: end ${k.end}`);
       assert.ok(k.nodes.some((n) => n.outs.includes(out)), `${name} reaches its output`);
     }
   }
+  for (const distance of [0, 0.5, 1]) {
+    const k = makeKit(ctx, ctx.createGain(), buf, 0.1);
+    RECIPES.thunder(k, { distance, intensity: 1 });
+    const len = k.end - 0.1 - thunderDelay(distance);
+    assert.ok(len >= 3 && len <= 6.5, `thunder roll ${len.toFixed(2)} s at distance ${distance}`);
+  }
+  assert.ok(thunderDelay(0) < thunderDelay(0.5) && thunderDelay(0.5) < thunderDelay(1), 'farther thunder arrives later');
   const hk = heartbeat(ctx, ctx.createGain(), buf, 1, 0.5);
   const dk = drip(ctx, ctx.createGain(), buf, 1, 0.5);
   assert.ok(hk.end > 1 && dk.end > 1);
@@ -212,5 +236,63 @@ test('with a (fake) AudioContext: unlock, play all, music, ambience, heartbeat',
   } finally {
     audio.stopMusic(); audio.stopAmbience(); audio.setDread(0);
     delete globalThis.AudioContext;
+  }
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const near = (a, b, tol = 1) => Math.abs(a - b) <= tol;
+
+test('muffle and distance add exactly one lowpass per play, with the right cutoff', () => {
+  const ctx = FakeAudioContext.last;
+  const firstNewBiquad = (fn) => { const n = ctx.stats.biquads.length; fn(); return ctx.stats.biquads.slice(n); };
+  const plain = firstNewBiquad(() => audio.play('step', { surface: 'concrete' }));
+  const half = firstNewBiquad(() => audio.play('step', { surface: 'concrete', muffle: 0.5 }));
+  const full = firstNewBiquad(() => audio.play('step', { surface: 'concrete', muffle: 1 }));
+  const far = firstNewBiquad(() => audio.play('step', { surface: 'concrete', distance: 1 }));
+  assert.equal(half.length, plain.length + 1, 'one extra filter when muffled');
+  assert.equal(far.length, plain.length + 1, 'one extra filter when distant');
+  assert.ok(near(half[0].frequency.value, 16000 * Math.sqrt(450 / 16000)), `muffle 0.5 cutoff ${half[0].frequency.value}`);
+  assert.ok(near(full[0].frequency.value, 450), `muffle 1 cutoff ${full[0].frequency.value}`);
+  assert.ok(far[0].frequency.value < 16000, 'distance lowers the cutoff');
+  assert.equal(half[0].type, 'lowpass');
+  assert.ok(audio.thunder({ distance: 0.9, muffle: 0.6 }) > 1.5, 'thunder returns its flash-to-crack delay');
+  assert.ok(audio.thunder({ distance: 0 }) < 0.1);
+  audio.play('thunder', { distance: 0.5 });
+});
+
+test('scene switch, intensity layers, mood tint and environment on a fake context', async () => {
+  const ctx = FakeAudioContext.last;
+  try {
+    audio.setMusicMood('prisoners');
+    audio.setIntensity(0);
+    audio.startMusic(); audio.startAmbience();
+    const o0 = ctx.stats.oscs.length;
+    audio.setScene('game');
+    const gameOscs = ctx.stats.oscs.slice(o0);
+    assert.ok(gameOscs.some((o) => o.type === 'sawtooth' && near(o.frequency.value, 41.2, 0.01)), 'prisoner drone built');
+    audio.setScene('game'); // idempotent
+    audio.setMusicMood('watcher');
+    audio.setMusicMood('prisoners');
+    // ramp intensity to max and let the scheduler run with time passing
+    audio.setIntensity(1);
+    const o1 = ctx.stats.oscs.length;
+    for (let i = 0; i < 10; i++) { ctx.currentTime += 1.5; await sleep(260); }
+    const later = ctx.stats.oscs.slice(o1);
+    assert.ok(later.some((o) => o.type === 'triangle' && (near(o.frequency.set, 415.3) || near(o.frequency.set, 392))), 'alarm layer at intensity 1');
+    assert.ok(later.some((o) => o.type === 'sawtooth'), 'tension strings at intensity 1');
+    // environment: indoor lowpasses ambience (~600 Hz) and music (~2.5 kHz) in the game scene
+    audio.setEnvironment({ rain: 0, indoor: 1 });
+    const targets = ctx.stats.biquads.map((b) => b.frequency.target).filter(Number.isFinite);
+    assert.ok(targets.some((v) => near(v, 600)), 'ambience bus lowpassed to 600 Hz');
+    assert.ok(targets.some((v) => near(v, 2500)), 'music bus lowpassed to 2.5 kHz');
+    audio.setEnvironment({ rain: 1, indoor: 1 });
+    for (let i = 0; i < 4; i++) { ctx.currentTime += 0.8; await sleep(260); }
+    // the menu ignores indoor: both bus filters open again
+    const b0 = ctx.stats.biquads.slice(0, 4).filter((b) => near(b.frequency.target ?? 0, 600) || near(b.frequency.target ?? 0, 2500));
+    audio.setScene('menu');
+    assert.ok(b0.length >= 2 && b0.every((b) => near(b.frequency.target, 18000)), 'menu reopens the indoor filters');
+    for (let i = 0; i < 3; i++) { ctx.currentTime += 0.8; await sleep(260); }
+  } finally {
+    audio.stopMusic(); audio.stopAmbience(); audio.setScene('menu'); audio.setIntensity(0);
   }
 });

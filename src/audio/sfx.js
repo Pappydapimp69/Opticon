@@ -458,6 +458,44 @@ function decoy(k) {
   }
 }
 
+/** Seconds from the lightning flash to the crack, for a thunder distance 0..1. */
+export function thunderDelay(distance) {
+  const d = Math.min(1, Math.max(0, Number.isFinite(distance) ? distance : 0.4));
+  return 0.03 + d * 2.2;
+}
+
+/** Thunder: a crack whose delay and brightness depend on distance, then a long roll. */
+function thunder(k, o) {
+  const d = Math.min(1, Math.max(0, Number.isFinite(o.distance) ? o.distance : 0.4));
+  const tc = k.t + thunderDelay(d);
+  const loud = 1 - 0.65 * d;
+  const bright = 9000 * Math.pow(0.12, d); // ~9 kHz close, ~1 kHz far
+  // the crack: a few rapid bright bursts when close, one dull thump when far
+  const cracks = d < 0.6 ? 3 + Math.floor((1 - d) * 3) : 1;
+  let tt = tc;
+  for (let i = 0; i < cracks; i++) {
+    burst(k, { t: tt, type: 'lowpass', f: bright, q: 0.5, a: 0.002, d: rand(0.04, 0.12) + d * 0.25, peak: 1.0 * loud * (i ? 0.65 : 1) });
+    tt += rand(0.015, 0.07);
+  }
+  // the roll: two layers of slowed noise under a lumpy linear envelope
+  const dur = 3 + 2.6 * d + rand(0, 0.4);
+  const lp = k.filter('lowpass', 500, 0.7);
+  glide(lp.frequency, tc, 500 * (1 - 0.5 * d) + 120, 110, dur);
+  const g = k.gain();
+  const peak = 1.0 * loud;
+  g.gain.setValueAtTime(0, tc);
+  g.gain.linearRampToValueAtTime(peak, tc + 0.08 + d * 0.35);
+  const lumps = 3 + Math.floor(Math.random() * 2);
+  for (let j = 1; j <= lumps; j++) {
+    g.gain.linearRampToValueAtTime(peak * rand(0.3, 0.95) * (1 - j / (lumps + 2)), tc + (dur * j) / (lumps + 1));
+  }
+  g.gain.linearRampToValueAtTime(0, tc + dur);
+  k.noise(tc, dur + 0.05, 0.5).connect(lp);
+  const sub = k.filter('lowpass', 70, 0.7);
+  k.noise(tc, dur + 0.05, 0.25).connect(sub).connect(lp);
+  lp.connect(g).connect(k.out);
+}
+
 /** The recipe table. engine.play(name) looks names up here. */
 export const RECIPES = Object.freeze({
   step,
@@ -488,7 +526,13 @@ export const RECIPES = Object.freeze({
   dawn,
   splash_eye: splashEye,
   decoy,
+  thunder,
 });
+
+/** Recipes that read opts.distance themselves (the engine skips its generic falloff). */
+export const DISTANCE_AWARE = Object.freeze(new Set(['thunder']));
+/** Recipes that play on a bus other than sfx. */
+export const RECIPE_BUS = Object.freeze({ thunder: 'ambience' });
 
 export const RECIPE_NAMES = Object.freeze(Object.keys(RECIPES));
 export const SURFACES = Object.freeze(Object.keys(STEPS));

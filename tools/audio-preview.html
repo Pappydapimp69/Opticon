@@ -34,6 +34,14 @@
     <select id="mood"><option>menu</option><option>prisoners</option><option>watcher</option><option>tense</option></select>
     <button id="ambience">Ambience</button>
     <button id="mute">Mute</button>
+    <select id="scene"><option>menu</option><option>game</option></select>
+    <button id="thunderNear">Thunder (near)</button>
+    <button id="thunderFar">Thunder (far)</button>
+  </div>
+  <div style="margin-top:8px">
+    <label>Intensity (game) <input id="gint" type="range" min="0" max="1" step="0.05" value="0"> <span id="gintv">0</span></label>
+    <label>Rain <input id="rain" type="range" min="0" max="1" step="0.05" value="1"></label>
+    <label>Indoor <input id="indoor" type="range" min="0" max="1" step="0.05" value="0"></label>
   </div>
   <div style="margin-top:8px">
     <label>Dread <input id="dread" type="range" min="0" max="5" step="1" value="0"> <span id="dreadv">0</span></label>
@@ -46,6 +54,8 @@
   <div class="grid" id="steps"></div>
   <label style="margin-top:8px">Pan <input id="pan" type="range" min="-1" max="1" step="0.1" value="0"></label>
   <label>Intensity <input id="intensity" type="range" min="0" max="1" step="0.05" value="1"></label>
+  <label>Muffle <input id="muffle" type="range" min="0" max="1" step="0.05" value="0"></label>
+  <label>Distance <input id="distance" type="range" min="0" max="1" step="0.05" value="0"></label>
 </section>
 
 <section>
@@ -58,7 +68,8 @@
   import { SURFACES } from '/src/audio/sfx.js';
 
   const $ = (id) => document.getElementById(id);
-  const opts = () => ({ pan: Number($('pan').value), intensity: Number($('intensity').value) });
+  const opts = () => ({ pan: Number($('pan').value), intensity: Number($('intensity').value),
+    muffle: Number($('muffle').value), distance: Number($('distance').value) });
   const btn = (label, fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = fn; return b; };
 
   for (const s of SURFACES) $('steps').append(btn(s, () => audio.play('step', { ...opts(), surface: s })));
@@ -81,6 +92,15 @@
   $('mute').classList.toggle('on', audio.isMuted());
   $('mute').onclick = (e) => { audio.setMuted(!audio.isMuted()); e.target.classList.toggle('on', audio.isMuted()); };
   $('dread').oninput = (e) => { audio.setDread(Number(e.target.value)); $('dreadv').textContent = e.target.value; };
+
+  $('scene').onchange = (e) => audio.setScene(e.target.value);
+  $('gint').oninput = (e) => { audio.setIntensity(Number(e.target.value)); $('gintv').textContent = e.target.value; };
+  const envNow = () => audio.setEnvironment({ rain: Number($('rain').value), indoor: Number($('indoor').value) });
+  $('rain').oninput = envNow;
+  $('indoor').oninput = envNow;
+  const flash = () => { document.body.style.background = '#cfd8e6'; setTimeout(() => { document.body.style.background = ''; }, 90); };
+  $('thunderNear').onclick = () => { flash(); audio.thunder({ distance: 0.1, muffle: Number($('muffle').value) }); };
+  $('thunderFar').onclick = () => { flash(); audio.thunder({ distance: 0.9, muffle: Number($('muffle').value) }); };
 
   window.audio = audio; // for console poking and the smoke test
 </script>
