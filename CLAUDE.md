@@ -68,3 +68,6 @@ reconciles with main. Keep session output minimal.
   schema verbatim from the memory repo — follow it exactly. A format you
   invent parses as an EMPTY entry and is held on every field at once.
 <!-- /brain:pointer -->
+
+## GPTBS
+Before planning or editing, use the gptbs skill: recall with `--project Opticon`, read `read_first`, `watch` and `open`, and record what was learned before finishing. GPTBS is the `GPTBS` branch of Pappydapimp69/BS, linked into this environment. If it is missing, attach and clone it (gptbs skill, Step 0); say so only if that fails.

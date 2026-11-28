@@ -205,6 +205,11 @@ const SCREEN_KEYS = ["KeyW", "KeyD", "KeyS", "KeyA"];
     else if (id === "echo") await press("Digit7");
     else if (id === "lock") await press("Digit8");
     else if (id === "dispatch") { await press("Digit9", 150); await press("Digit1", 250); }
+    else if (id === "restore") {
+      // Restore stays armed on a quadrant with no dark lamp, so try each.
+      await press("Digit0", 150);
+      for (const k of ["Digit1", "Digit2", "Digit3", "Digit4"]) { await press(k, 200); if ((await stepId()) !== "restore") break; }
+    }
   };
   await myTurn("Watcher");
   let guard = 0;

@@ -47,7 +47,7 @@ cd game && python3 -m http.server 8000
 Touch buttons and gamepads (D-pad/stick, A, LB/RB, face buttons) also work.
 
 ## Rules in brief
-- A **single step is quiet**. Moving **2+ tiles** in a turn drops a *noise
+- A **single step is quiet**. Walking **2+ tiles** in a turn (doubling back counts) drops a *noise
   marker* on the tile you started from. **Glass** always makes noise.
 - The Watcher can only **rotate 90°/turn** and may **bluff** a second direction
   to spread paranoia. On scanning, a prisoner inside the *true* 90° gaze wedge

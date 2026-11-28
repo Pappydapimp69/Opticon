@@ -29,6 +29,7 @@ import {
   SKILL_INFO,
   spawnGuards,
   addNoise,
+  turnIsNoisy,
 } from "./rules.js";
 import { playWatcherTurn, scoreDirections, DIFFICULTY } from "./watcherAI.js";
 import { prisonerAITurn } from "./prisonerAI.js";
@@ -38,7 +39,7 @@ import { Audio } from "./audio.js";
 import { UI } from "./ui.js";
 import { Tutorial, LESSONS } from "./tutorial.js";
 
-const BUILD = "beta-0.58.0";
+const BUILD = "beta-0.59.0";
 
 // AI companions: single-player modes field a small GROUP of prisoners (the
 // design doc's "Population Scaling" — more prisoners means more paranoia,
@@ -872,7 +873,7 @@ function hintFor() {
       ? "WASD / arrows: extend or undo the path  ·  Space: commit the move  ·  V: view"
       : "WASD / arrows: plan a path  ·  Shift + direction: break a window" + (carrying ? "  ·  1-2: use an item" : "") + "  ·  Space: end turn  ·  V: view  ·  reach the green gate";
   }
-  return "Q / E: aim the gaze (Space confirms)  ·  1-4: bluff/target  ·  5-9: skills  ·  Space: scan & end turn  ·  V: view";
+  return "Q / E: aim the gaze (Space confirms)  ·  1-4: bluff/target  ·  5-0: skills  ·  Space: scan & end turn  ·  V: view";
 }
 
 // ---- Tutorial --------------------------------------------------------------
@@ -941,6 +942,11 @@ function runStepSetup() {
     const at = tutorialFindTile(g, (x, y) => isWalkable(g, x, y), app.tutorialSpawn, 8);
     if (at) addNoise(g, at.x, at.y, "decoy");
   }
+  if (su.dark) {
+    // Switch every wired lamp off, so Restore Power has something to relight
+    // in whichever quadrant the player aims at.
+    for (const l of g.map.lights) if (!g.deadLightGroups.has(l.group)) g.lightState[l.group] = false;
+  }
   if (su.openDoor) {
     const d = tutorialFindTile(g, (x, y) => objAt(g, x, y) === OBJ.DOOR && !isDoorOpen(g, x, y)
       && !g.prisoners.some((q) => q.x === x && q.y === y));
@@ -954,7 +960,7 @@ function runStepSetup() {
     const ex = g.map.exit;
     if (Math.abs(p.x - ex.x) + Math.abs(p.y - ex.y) < 16 || p.custody) {
       p.x = app.tutorialSpawn.x; p.y = app.tutorialSpawn.y;
-      p.startTurnPos = { ...app.tutorialSpawn }; p.custody = 0;
+      p.startTurnPos = { ...app.tutorialSpawn }; p.stepsThisTurn = 0; p.custody = 0;
     }
   }
   updateItemBar();
@@ -999,6 +1005,7 @@ function tutorialPlace(g, p, kind) {
   if (!at) return false;
   p.x = at.x; p.y = at.y;
   p.startTurnPos = { x: at.x, y: at.y };
+  p.stepsThisTurn = 0;
   p.mp = p.mpMax || 3;
   return true;
 }
@@ -1478,12 +1485,15 @@ function armedItemHint(kind, scheme = app.input?.activeScheme || "keyboard") {
 
 // ---- Watcher skills ------------------------------------------------------
 
+// Skills that arm first and take a direction next (keys 1-4 / D-pad / taps).
+const TARGETED_SKILLS = [SKILLS.DOUBLE_BLUFF, SKILLS.DISPATCH, SKILLS.RESTORE];
+
 function targetedSkillHint(skill, scheme = app.input?.activeScheme || "keyboard") {
   const targetControl = scheme === "gamepad" ? "press a D-pad direction" :
     scheme === "touch" ? "tap a direction" : "press 1-4";
-  return skill === SKILLS.DOUBLE_BLUFF
-    ? `Double Bluff armed — ${targetControl} for the second claim`
-    : `Dispatch armed — ${targetControl} to pick a quadrant`;
+  if (skill === SKILLS.DOUBLE_BLUFF) return `Double Bluff armed — ${targetControl} for the second claim`;
+  if (skill === SKILLS.RESTORE) return `Restore Power armed — ${targetControl} to pick a quadrant to light`;
+  return `Dispatch armed — ${targetControl} to pick a quadrant`;
 }
 
 function skillUnavailableHint(g, skill) {
@@ -1493,6 +1503,7 @@ function skillUnavailableHint(g, skill) {
   if (skill === SKILLS.DOUBLE_BLUFF) return "Double Bluff needs a first bluff — make one, then activate the skill";
   if (skill === SKILLS.ECHO) return "Echo Memory needs an active noise trace to refresh";
   if (skill === SKILLS.LOCK) return "Remote Lock needs an open, unoccupied door";
+  if (skill === SKILLS.RESTORE) return "Restore Power needs a switched-off lamp (cut lamps stay dead)";
   return `${info.label} cannot be used right now`;
 }
 
@@ -1500,6 +1511,7 @@ function showSkillResult(skill, result) {
   if (!result.ok) {
     if (result.reason === "same-direction") return "Double Bluff needs a different second direction";
     if (result.reason === "occupied") return "Remote Lock cannot close a door occupied by a prisoner";
+    if (result.reason === "nothing-dark") return `No switched-off lamps in the ${DIRS[result.quadrant]} quadrant — pick another direction`;
     return skillUnavailableHint(app.game, skill);
   }
   if (result.event === "wide-scan") return "Wide Scan armed — Scan & End Turn to sweep 180°";
@@ -1507,6 +1519,7 @@ function showSkillResult(skill, result) {
   if (result.event === "lock") return "Remote Lock sealed the selected door";
   if (result.event === "dispatch") return `Guards dispatched to the ${DIRS[result.quadrant]} quadrant`;
   if (result.event === "double-bluff") return `Second bluff declared toward ${DIRS[result.dir]}`;
+  if (result.event === "restore") return `Power restored in the ${DIRS[result.quadrant]} quadrant (${result.groups} lamp${result.groups === 1 ? "" : "s"})`;
   return hintFor();
 }
 
@@ -1523,7 +1536,7 @@ function doUseSkill(skill) {
     updateSkillBar();
     return;
   }
-  if (skill === SKILLS.DOUBLE_BLUFF || skill === SKILLS.DISPATCH) {
+  if (TARGETED_SKILLS.includes(skill)) {
     app.armedSkill = app.armedSkill === skill ? null : skill;
     app.audio.play("ui");
     app.ui.hint(app.armedSkill ? targetedSkillHint(skill) : hintFor());
@@ -1832,13 +1845,14 @@ function doEndPrisonerTurn() {
   const g = app.game;
   const p = g.prisoners[g.activePrisoner];
   const startPos = { ...p.startTurnPos };
-  const dist = Math.abs(p.x - startPos.x) + Math.abs(p.y - startPos.y);
   // Read before endPrisonerTurn clears the muffle. `noisy` is the rules' own
-  // noise condition, so the lesson passes exactly when the game made noise.
-  const tutorialTurn = { noisy: dist >= 2 && !p.muffled, lit: isLit(g, p.x, p.y), held: p.custody > 0 };
+  // noise condition (tiles walked, not net distance), so the lesson passes
+  // exactly when the game made noise.
+  const walkedLoud = turnIsNoisy(p);
+  const tutorialTurn = { noisy: walkedLoud && !p.muffled, lit: isLit(g, p.x, p.y), held: p.custody > 0 };
   endPrisonerTurn(g);
   app.tutorial?.emit("turnEnded", tutorialTurn);
-  if (dist >= 2) {
+  if (walkedLoud) {
     app.audio.play("noise");
     app.renderer.triggerPing(startPos.x, startPos.y);
   }
@@ -1873,7 +1887,7 @@ function handleWatcherIntent(intent, arg) {
     // drawn. Labelled controls (the N/E/S/W buttons, keys 1-4) name a compass
     // bearing and arrive as plain "bluff", already absolute.
     if (intent === "bluffScreen") arg = app.renderer.screenDirToWorld(arg);
-    if (app.armedSkill === SKILLS.DOUBLE_BLUFF || app.armedSkill === SKILLS.DISPATCH) {
+    if (TARGETED_SKILLS.includes(app.armedSkill)) {
       // Same direction controls, reinterpreted as the target for whichever
       // explicit two-step skill the player armed.
       const skill = app.armedSkill;
@@ -1883,6 +1897,10 @@ function handleWatcherIntent(intent, arg) {
       // A same-direction Double Bluff is a recoverable target mistake: keep
       // the skill armed so the player can choose another direction directly.
       if (!r.ok && skill === SKILLS.DOUBLE_BLUFF && r.reason === "same-direction") {
+        app.armedSkill = skill;
+      }
+      // Same for a Restore aimed at a quadrant with nothing to relight.
+      if (!r.ok && skill === SKILLS.RESTORE && r.reason === "nothing-dark") {
         app.armedSkill = skill;
       }
       app.audio.play(r.ok ? "skill" : "blocked");

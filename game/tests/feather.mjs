@@ -134,7 +134,9 @@ const DIRS = ["North", "East", "South", "West"];
   const gazeShown = () => page.evaluate(() =>
     !document.getElementById("gazeStat").classList.contains("hidden"));
 
-  check(!(await gazeShown()), "a Prisoner is shown no Gaze readout to begin with");
+  // The slot may show the Watcher's public CLAIM (a bluff), never the truth.
+  check(!(await gazeShown()) || !(await gazeText()).includes("🪶"),
+    "a Prisoner is shown no true facing to begin with (a claim at most)");
 
   // Hand the human's own prisoner a feather and spend it through the real UI.
   await page.evaluate(async () => {
@@ -172,7 +174,7 @@ const DIRS = ["North", "East", "South", "West"];
   await page.waitForTimeout(400);
   const roundAfter = await page.evaluate(() => window.__opticon.game.round);
   check(roundAfter > roundBefore, `a real turn cycle advanced the round (${roundBefore} -> ${roundAfter})`);
-  check(!(await gazeShown()), "the reveal lapses once the round moves on");
+  check(!(await gazeShown()) || !(await gazeText()).includes("🪶"), "the reveal lapses once the round moves on");
 
   check(errors.length === 0, `no console errors (${errors.length} found)`);
   errors.slice(0, 5).forEach((e) => console.log("    •", e));

@@ -22,20 +22,20 @@ export const KEYS = Object.freeze({
     move: "WASD or the arrow keys", commit: "Space", end: "Space", view: "V", skip: "Esc",
     brk: "Shift + the direction", item: "1", struggle: "F",
     rotate: "Q or E", bluff: "a number key 1-4 (N, E, S, W)", scan: "Space",
-    double: "5", wide: "6", echo: "7", lock: "8", dispatch: "9",
+    double: "5", wide: "6", echo: "7", lock: "8", dispatch: "9", restore: "0",
   },
   gamepad: {
     move: "the stick or D-pad", commit: "A", end: "A", view: "Start", skip: "Back",
     brk: "RB + the direction", item: "RT (LT picks the slot)", struggle: "X",
     rotate: "LB or RB", bluff: "the D-pad", scan: "A",
     double: "RT on the 🎭 slot (LT picks)", wide: "RT on the 🔦 slot (LT picks)", echo: "RT on the 📡 slot (LT picks)",
-    lock: "RT on the 🔒 slot (LT picks)", dispatch: "RT on the 🚨 slot (LT picks)",
+    lock: "RT on the 🔒 slot (LT picks)", dispatch: "RT on the 🚨 slot (LT picks)", restore: "RT on the 💡 slot (LT picks)",
   },
   touch: {
     move: "the arrow pad", commit: "Commit", end: "End", view: "View", skip: "Skip",
     brk: "💥 then a direction", item: "the item's chip", struggle: "Struggle",
     rotate: "⟲ or ⟳", bluff: "N, E, S or W", scan: "Scan",
-    double: "the 🎭 button", wide: "the 🔦 button", echo: "the 📡 button", lock: "the 🔒 button", dispatch: "the 🚨 button",
+    double: "the 🎭 button", wide: "the 🔦 button", echo: "the 📡 button", lock: "the 🔒 button", dispatch: "the 🚨 button", restore: "the 💡 button",
   },
 });
 
@@ -152,6 +152,8 @@ export const LESSONS = Object.freeze([
         text: (k) => `Press ${k.lock} to slam the nearest open door shut. Prisoners must spend a move (or a Lockpick) to open it again.` },
       { id: "dispatch", title: "🚨 Dispatch guards", key: "dispatch", on: "skill", test: (e) => e.skill === "dispatch", calm: true, setup: { ready: "dispatch", respawn: true },
         text: (k) => `Press ${k.dispatch}, then a direction, to send 2 guards hunting that quadrant. They are physical: they catch what they can see, lit or not.` },
+      { id: "restore", title: "💡 Restore power", key: "restore", on: "skill", test: (e) => e.skill === "restore", calm: true, setup: { ready: "restore", dark: true, respawn: true },
+        text: (k) => `Prisoners switch lamps off to hide. Press ${k.restore}, then a direction, to switch that quadrant's lamps back on. Lamps cut with Cutters stay dead.` },
       { id: "hunt", title: "Hunt", key: null, on: "won", setup: { respawn: true },
         text: () => `The eye is awake. Catch the prisoner to finish — the Watcher wins only when every prisoner is caught (3 in a real game). In 2P Hotseat, two players trade this seat on one device.` },
     ],

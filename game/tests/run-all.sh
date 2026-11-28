@@ -59,6 +59,9 @@ echo
 echo "== golden feather (one round of true sight, facing only, expires) =="
 node tests/feather.mjs
 echo
+echo "== bluff claims (the Prisoner sees both claims, never the true facing) =="
+node tests/bluff-claims.mjs
+echo
 echo "== item legibility (every item says what it does and what to press next) =="
 node tests/item-legibility.mjs
 echo

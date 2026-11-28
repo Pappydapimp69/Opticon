@@ -1,7 +1,7 @@
 // ui.js — DOM HUD, menu, overlays, log. Presentation only; main.js drives it.
 
 import { DIRS } from "./map.js";
-import { ROUND_LIMIT } from "./rules.js";
+import { ROUND_LIMIT, publicClaims } from "./rules.js";
 
 export class UI {
   constructor(root) {
@@ -73,17 +73,21 @@ export class UI {
         : game.turn;
     this.el.turn.className = "val " + (game.turn === "Watcher" ? "watcher" : "prisoner");
     const staged = previewFacing != null && previewFacing !== game.watcher.facing;
+    // The Watcher's public claims. A Prisoner sees these and only these: the
+    // bluff exists to be read by the people it is aimed at, and for a long
+    // time it reached no human at all (it lived only in the undrawn log).
+    const claims = publicClaims(game).map((d) => DIRS[d]).join(" + ");
     this.el.facing.textContent = showWatcherInfo
       ? (staged ? `${DIRS[previewFacing]} ?` : DIRS[game.watcher.facing]) +
-        (game.watcher.bluff != null ? `  (claims ${DIRS[game.watcher.bluff]})` : "")
+        (claims ? `  (claims ${claims})` : "")
       : revealGaze
-        ? `${DIRS[game.watcher.facing]} 🪶`
-        : "?";
+        ? `${DIRS[game.watcher.facing]} 🪶` + (claims ? `  (claims ${claims})` : "")
+        : claims ? `claims ${claims}?` : "?";
     this.el.facing.classList.toggle("staged", !!staged && !!showWatcherInfo);
     this.el.facing.classList.toggle("revealed", !showWatcherInfo && !!revealGaze);
     // The Gaze slot is hidden for a Prisoner (it is a permanent "?"), but a
     // spent feather is exactly the moment it has something to say.
-    if (this.el.gazeStat) this.el.gazeStat.classList.toggle("hidden", !showWatcherInfo && !revealGaze);
+    if (this.el.gazeStat) this.el.gazeStat.classList.toggle("hidden", !showWatcherInfo && !revealGaze && !claims);
     this.el.mp.textContent = "●".repeat(Math.max(0, p.mp)) + "○".repeat(Math.max(0, p.mpMax ? p.mpMax - p.mp : 3 - p.mp));
     // Move is the Prisoner's resource; Gaze is the Watcher's. Showing both to
     // both roles meant a Watcher read a movement meter that was never theirs

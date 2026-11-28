@@ -4,7 +4,7 @@
 
 import * as THREE from "../lib/three.module.js";
 import { TILE, OBJ, DIR_VEC } from "./map.js";
-import { computeFoV, inWatcherGaze, isLit, VIS, GUARD_ACTION_POINTS } from "./rules.js";
+import { computeFoV, inWatcherGaze, isLit, VIS, GUARD_ACTION_POINTS, publicClaims } from "./rules.js";
 
 const COLORS = {
   bg: 0x05070d,
@@ -469,10 +469,13 @@ export class Renderer {
     // --- Watcher gaze wedge (a flat sector on the ground).
     this.gazeMesh = this.makeWedge(COLORS.gaze, 0.22);
     this.bluffMesh = this.makeWedge(COLORS.bluff, 0.14);
+    this.bluff2Mesh = this.makeWedge(COLORS.bluff, 0.14);
     this.groups.gaze = this.gazeMesh;
     this.groups.bluff = this.bluffMesh;
+    this.groups.bluff2 = this.bluff2Mesh;
     this.scene.add(this.gazeMesh);
     this.scene.add(this.bluffMesh);
+    this.scene.add(this.bluff2Mesh);
 
     // --- Noise ping pool.
     this.pings = [];
@@ -873,11 +876,16 @@ export class Renderer {
     // for the legitimate Watcher, for atmosphere/clutter reasons.
     const showGaze = this.viewMode !== "prisoner" && !!opts.showWatcherInfo;
     this.updateWedge(this.gazeMesh, facing, showGaze);
-    this.updateWedge(
-      this.bluffMesh,
-      game.watcher.bluff,
-      showGaze && game.watcher.bluff != null
-    );
+    // Claim wedges are different: a claim is PUBLIC, made to be read by the
+    // prisoners it targets. The Watcher sees its live claims beside its gaze;
+    // anyone else sees the same claims publicClaims() hands the AI prisoners,
+    // in every camera, because on a Prisoner's turn this is the decision.
+    const claims = opts.showWatcherInfo
+      ? [game.watcher.bluff, game.watcher.bluff2].filter((d) => d != null)
+      : publicClaims(game);
+    const showClaims = opts.showWatcherInfo ? showGaze : true;
+    this.updateWedge(this.bluffMesh, claims[0], showClaims && claims[0] != null);
+    this.updateWedge(this.bluff2Mesh, claims[1], showClaims && claims[1] != null);
 
     // Persistent noise markers — the Watcher's standing intel, same role gate.
     const showNoise = this.viewMode !== "prisoner" && !!opts.showWatcherInfo;

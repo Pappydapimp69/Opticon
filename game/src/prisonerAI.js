@@ -18,6 +18,7 @@ import {
   struggle,
   guardOver,
   CUSTODY_TURNS,
+  publicClaims,
 } from "./rules.js";
 import { ITEM_KINDS, OBJ } from "./map.js";
 import { costPath, stepToward } from "./pathfind.js";
@@ -87,8 +88,8 @@ function updateGazeBelief(game, p, tune) {
   // roll was: how much this prisoner takes the Watcher at its word. A hard
   // prisoner ignores claims entirely, which is what makes bluffing a skill
   // question rather than a dice roll.
-  if (game.watcher.lastBluff != null && tune.trustClaim > 0) {
-    b[game.watcher.lastBluff] += tune.trustClaim;
+  if (tune.trustClaim > 0) {
+    for (const d of publicClaims(game)) b[d] += tune.trustClaim;
   }
 
   // A companion just died in a wedge. That wedge contained the gaze one turn

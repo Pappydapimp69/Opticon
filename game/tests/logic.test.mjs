@@ -37,8 +37,11 @@ import {
   GUARD_CAPTURE_COST,
   quadrantOf,
   addNoise,
+  publicClaims,
+  turnIsNoisy,
+  darkLampGroups,
 } from "../src/rules.js";
-import { playWatcherTurn, blendSuspicion } from "../src/watcherAI.js";
+import { playWatcherTurn, blendSuspicion, pickSkills, pickRestoreQuadrant } from "../src/watcherAI.js";
 import { prisonerAITurn } from "../src/prisonerAI.js";
 import { prisonerPassable, bfsPath } from "../src/pathfind.js";
 
@@ -1085,6 +1088,108 @@ section("a decoy thrown after your own footsteps still pulls the guards");
   const stale = run(false);
   ok(dist(stale.guard, prisonerAt) < dist(guardAt, prisonerAt),
     `decoy first: guard closes on the prisoner instead (${dist(guardAt, prisonerAt)} -> ${dist(stale.guard, prisonerAt)})`);
+}
+
+
+// --- Tier A: claims reach prisoners, noise counts steps, Restore Power -----
+
+section("A1: both public claims survive the Watcher's turn, for human and AI alike");
+{
+  const g = createGame(generateMap(4));
+  endPrisonerTurn(g);
+  setBluff(g, 1);
+  ok(useSkill(g, SKILLS.DOUBLE_BLUFF, 3).ok, "double bluff accepted");
+  ok(JSON.stringify(publicClaims(g)) === "[1,3]", `live claims during the Watcher's turn (got ${JSON.stringify(publicClaims(g))})`);
+  endWatcherTurn(g);
+  ok(g.turn === "Prisoner" && g.watcher.bluff == null && g.watcher.bluff2 == null, "live bluff fields are cleared at the handoff");
+  ok(JSON.stringify(publicClaims(g)) === "[1,3]", `the Prisoner's turn still sees BOTH claims (got ${JSON.stringify(publicClaims(g))})`);
+  // The next Watcher turn with no bluff leaves no stale claim behind.
+  endPrisonerTurn(g); endWatcherTurn(g);
+  ok(publicClaims(g).length === 0, "a turn without a bluff clears the claim");
+
+  // The AI prisoner reads the second claim too (same channel as the human).
+  const mk = () => { const h = createGame(generateMap(9)); h.watcher.lastBluff = 1; return h; };
+  const a = mk(), b = mk();
+  b.watcher.lastBluff2 = 3;
+  prisonerAITurn(a, makeRng(5), "medium");
+  prisonerAITurn(b, makeRng(5), "medium");
+  ok(b.prisoners[0].gazeBelief[3] > a.prisoners[0].gazeBelief[3],
+    `a medium AI prisoner's belief moves toward the second claim (${a.prisoners[0].gazeBelief[3].toFixed(3)} -> ${b.prisoners[0].gazeBelief[3].toFixed(3)})`);
+}
+
+section("A2: movement noise counts tiles walked, so doubling back is not silent");
+{
+  // Find a 2x2 block of plain floor so a U-shaped walk E, S, W is possible.
+  const m = generateMap(4);
+  const g0 = createGame(m);
+  const plain = (x, y) => isWalkable(g0, x, y) && m.objects[y][x] === OBJ.NONE;
+  let at = null;
+  for (let y = 1; y < m.size - 2 && !at; y++) for (let x = 1; x < m.size - 2 && !at; x++) {
+    if (plain(x, y) && plain(x + 1, y) && plain(x + 1, y + 1) && plain(x, y + 1)) at = { x, y };
+  }
+  ok(!!at, "sanity: the map has a 2x2 open block");
+  const place = () => {
+    const g = createGame(m);
+    const p = g.prisoners[0];
+    p.x = at.x; p.y = at.y; p.startTurnPos = { ...at };
+    return { g, p };
+  };
+  const u = place();
+  moveActivePrisoner(u.g, 1); moveActivePrisoner(u.g, 2); moveActivePrisoner(u.g, 3);
+  ok(u.p.x === at.x && u.p.y === at.y + 1, "sanity: the U-turn ends one tile from the start");
+  ok(turnIsNoisy(u.p), "three tiles walked is noisy even though net distance is 1");
+  endPrisonerTurn(u.g);
+  ok(u.g.noise.some((n) => n.x === at.x && n.y === at.y), "the noise marks the tile the turn started on");
+
+  const one = place();
+  moveActivePrisoner(one.g, 1);
+  endPrisonerTurn(one.g);
+  ok(one.g.noise.length === 0, "a single step stays quiet");
+
+  const back = place();
+  moveActivePrisoner(back.g, 1); moveActivePrisoner(back.g, 3);
+  ok(turnIsNoisy(back.p), "out and straight back (2 tiles, net 0) is noisy");
+
+  // The counter resets each turn.
+  endPrisonerTurn(back.g); endWatcherTurn(back.g);
+  ok(back.g.prisoners[back.g.activePrisoner].stepsThisTurn === 0, "steps reset at the start of the next turn");
+}
+
+section("A3: Restore Power relights a quadrant's switched-off lamps, never cut ones");
+{
+  const m = generateMap(4);
+  const g = createGame(m);
+  g.turn = "Watcher";
+  for (const l of m.lights) g.lightState[l.group] = true;
+  ok(!skillUsable(g, SKILLS.RESTORE), "restore is unusable while every lamp is on");
+  const lamp = m.lights[0];
+  const q = quadrantOf(g, lamp.x, lamp.y);
+  const cut = m.lights.find((l) => l.group !== lamp.group && quadrantOf(g, l.x, l.y) === q);
+  g.lightState[lamp.group] = false;
+  if (cut) { g.lightState[cut.group] = false; g.deadLightGroups.add(cut.group); }
+  ok(skillUsable(g, SKILLS.RESTORE), "a switched-off lamp makes restore usable");
+  const other = (q + 1) % 4;
+  const miss = darkLampGroups(g, other).length ? null : useSkill(g, SKILLS.RESTORE, other);
+  if (miss) {
+    ok(!miss.ok && miss.reason === "nothing-dark", "aiming at a quadrant with nothing dark refuses");
+    ok(skillReady(g, SKILLS.RESTORE), "a refused restore does not go on cooldown");
+  }
+  const r = useSkill(g, SKILLS.RESTORE, q);
+  ok(r.ok && r.event === "restore", "restore succeeds on the lamp's quadrant");
+  ok(g.lightState[lamp.group] === true, "the switched-off lamp is on again");
+  if (cut) ok(g.lightState[cut.group] === false, "a lamp cut with Cutters stays dead");
+  ok(!skillReady(g, SKILLS.RESTORE), "restore goes on cooldown");
+
+  // AI: restore only where live evidence points at a dark quadrant.
+  const h = createGame(m);
+  h.turn = "Watcher";
+  for (const l of m.lights) h.lightState[l.group] = true;
+  h.lightState[lamp.group] = false;
+  ok(pickRestoreQuadrant(h) == null, "with no noise the AI has no reason to relight anything");
+  addNoise(h, lamp.x, lamp.y, "movement");
+  ok(pickRestoreQuadrant(h) === q, "noise in a dark quadrant points the AI's restore there");
+  h.watcher.skills[SKILLS.DISPATCH] = 3; // dispatch cooling, so restore is next in line
+  ok(pickSkills(h, { skillUse: 1 }, () => 0)[0] === SKILLS.RESTORE, "the AI picks restore when dispatch is cooling");
 }
 
 // --- Summary --------------------------------------------------------------

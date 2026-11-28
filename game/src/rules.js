@@ -29,6 +29,7 @@ export const SKILLS = Object.freeze({
   ECHO: "echo", // refresh every current noise marker to full TTL
   LOCK: "lock", // slam an open door shut from the tower
   DISPATCH: "dispatch", // send guards to hunt a quadrant
+  RESTORE: "restore", // switch a quadrant's dark lamps back on
 });
 
 export const SKILL_INFO = Object.freeze({
@@ -37,6 +38,7 @@ export const SKILL_INFO = Object.freeze({
   [SKILLS.ECHO]: { label: "Echo memory", icon: "📡", cooldown: 3 },
   [SKILLS.LOCK]: { label: "Remote lock", icon: "🔒", cooldown: 4 },
   [SKILLS.DISPATCH]: { label: "Dispatch guards", icon: "🚨", cooldown: 4 },
+  [SKILLS.RESTORE]: { label: "Restore power", icon: "💡", cooldown: 4 },
 });
 // ---- Guards: pawns on an action bar --------------------------------------
 // Guards were the game and shouldn't have been: measured over 300 games/tier,
@@ -117,6 +119,12 @@ export function createGame(map, opts = {}) {
       y: p.y,
       mp: MP_PER_TURN,
       startTurnPos: { x: p.x, y: p.y },
+      // Tiles actually walked this turn. Noise is priced on this, not on how
+      // far the prisoner ended up from startTurnPos: measured as net distance,
+      // a three-step U-turn finished one tile from the start and was silent,
+      // which Panopticon.md's rule ("moving 2 or more spaces causes noise")
+      // never allowed. Reset wherever startTurnPos is.
+      stepsThisTurn: 0,
       alive: true,
       escaped: false,
       // Turns of custody remaining. 0 === free. Held prisoners are still
@@ -199,6 +207,7 @@ export function createGame(map, opts = {}) {
       facing: opts.watcherFacing ?? 0,
       bluff: null, // a direction index the Watcher claims to also be watching
       lastBluff: null, // snapshot of `bluff` from the turn just ended (see endWatcherTurn)
+      lastBluff2: null, // the same snapshot for `bluff2`; without it Double Bluff reached no one
       rotatedThisTurn: false,
       // AI-controlled-only bookkeeping: an exponentially-blended running
       // suspicion per cardinal direction, letting a harder AI stay wary of a
@@ -428,6 +437,7 @@ function release(game, p, how) {
     // when the turn began — the same tile in practice, but the rule should not
     // depend on that happening to be true.
     p.startTurnPos = { x: p.x, y: p.y };
+    p.stepsThisTurn = 0;
   }
   logMsg(game, `Prisoner ${p.id + 1} is loose again (${how}) — ${RELEASE_GRACE_TURNS} turns before the eye can take them.`);
 }
@@ -520,6 +530,7 @@ export function moveActivePrisoner(game, dir) {
   p.x = nx;
   p.y = ny;
   p.mp -= 1;
+  p.stepsThisTurn = (p.stepsThisTurn || 0) + 1;
 
   let event = "move";
   let picked = null;
@@ -772,6 +783,13 @@ export function breakWindow(game, dir) {
 }
 
 // End the prisoner's turn: resolve movement noise, hand initiative to Watcher.
+// Does this prisoner's walk so far make movement noise when the turn ends?
+// Counted in tiles walked, so doubling back does not hide a long walk. The
+// one definition main.js (noise ping, tutorial) and the rules both read.
+export function turnIsNoisy(p) {
+  return (p.stepsThisTurn || 0) >= 2;
+}
+
 export function endPrisonerTurn(game) {
   if (game.turn !== "Prisoner") return { ok: false };
   const p = game.prisoners[game.activePrisoner];
@@ -802,13 +820,12 @@ export function endPrisonerTurn(game) {
   }
   p.struggledThisTurn = false;
 
-  const dist =
-    Math.abs(p.x - p.startTurnPos.x) + Math.abs(p.y - p.startTurnPos.y);
-  // Moving 2+ tiles this turn reveals the tile the prisoner STARTED on —
+  // Walking 2+ tiles this turn reveals the tile the prisoner STARTED on —
   // unless a MUFFLE was spent this turn, which is exactly what it buys.
-  if (dist >= 2 && p.muffled) {
+  const noisy = turnIsNoisy(p);
+  if (noisy && p.muffled) {
     logMsg(game, `Muffled — the steps leave no trace.`);
-  } else if (dist >= 2) {
+  } else if (noisy) {
     addNoise(game, p.startTurnPos.x, p.startTurnPos.y, "movement");
     pushSelfNoise(p, p.startTurnPos.x, p.startTurnPos.y);
     logMsg(game, `Movement noise heard near (${p.startTurnPos.x}, ${p.startTurnPos.y}).`);
@@ -859,7 +876,22 @@ export function skillUsable(game, skill) {
   if (skill === SKILLS.LOCK) return game.openedDoors.size > 0;
   if (skill === SKILLS.ECHO) return game.noise.length > 0;
   if (skill === SKILLS.DOUBLE_BLUFF) return game.watcher.bluff != null;
+  if (skill === SKILLS.RESTORE) return darkLampGroups(game).length > 0;
   return true;
+}
+
+// Light groups that are switched off but still wired: what RESTORE can bring
+// back. A group cut by CUTTERS is dead for good — that permanence is the
+// item's whole value, so the tower cannot undo it. `quadrant` narrows the
+// list to lamps standing in that quadrant.
+export function darkLampGroups(game, quadrant = null) {
+  const out = [];
+  for (const l of game.map.lights) {
+    if (game.lightState[l.group] || game.deadLightGroups.has(l.group)) continue;
+    if (quadrant != null && quadrantOf(game, l.x, l.y) !== quadrant) continue;
+    if (!out.includes(l.group)) out.push(l.group);
+  }
+  return out;
 }
 
 export function useSkill(game, skill, arg) {
@@ -913,6 +945,21 @@ export function useSkill(game, skill, arg) {
     spend(dispatchParams(game).cooldown);
     logMsg(game, `Guards dispatched to the ${DIRS[arg]} quadrant.`);
     return { ok: true, event: "dispatch", quadrant: arg };
+  }
+
+  if (skill === SKILLS.RESTORE) {
+    // arg is a quadrant index 0-3, the same convention as DISPATCH. Darkness
+    // was close to a complete answer to the gaze: prisoners could switch
+    // lamps off and the tower had no reply. This is the reply, aimed and
+    // rate-limited so it is a guess about WHERE they are, not a reset.
+    if (!Number.isInteger(arg) || arg < 0 || arg > 3) return { ok: false, reason: "no-quadrant" };
+    const groups = darkLampGroups(game, arg);
+    if (!groups.length) return { ok: false, reason: "nothing-dark", quadrant: arg };
+    for (const g of groups) game.lightState[g] = true;
+    spend();
+    // Public: the lamps themselves come on where every prisoner can see them.
+    logMsg(game, `Floodlights hum back on in the ${DIRS[arg]} quadrant.`);
+    return { ok: true, event: "restore", quadrant: arg, groups: groups.length };
   }
 
   if (skill === SKILLS.LOCK) {
@@ -1109,6 +1156,19 @@ export function moveGuards(game) {
   checkEndConditions(game);
 }
 
+// What the Watcher has publicly CLAIMED, as compass directions. This is the
+// one channel every prisoner reads, human or AI (opticon#E38: an AI that
+// reads anything else deletes the mechanic it is meant to answer). During
+// the Watcher's own turn it is the live declaration; once the turn ends
+// those fields are cleared (opticon#E28), so everyone after reads the
+// snapshot endWatcherTurn left behind.
+export function publicClaims(game) {
+  const w = game.watcher;
+  const live = game.turn === "Watcher" && (w.bluff != null || w.bluff2 != null);
+  const pair = live ? [w.bluff, w.bluff2] : [w.lastBluff, w.lastBluff2];
+  return pair.filter((d, i) => d != null && pair.indexOf(d) === i);
+}
+
 export function setBluff(game, dir) {
   if (game.turn !== "Watcher" || game.status !== "playing") return { ok: false };
   // Wide Scan's stated price is giving up misdirection for coverage. Clearing
@@ -1193,6 +1253,7 @@ export function endWatcherTurn(game) {
   // CLAIMED last turn (lastBluff), since the live bluff itself only exists
   // during the Watcher's own turn and is gone by the time prisoners act.
   game.watcher.lastBluff = game.watcher.bluff;
+  game.watcher.lastBluff2 = game.watcher.bluff2;
   game.watcher.bluff = null;
   game.watcher.bluff2 = null;
   game.watcher.wideScan = false; // armed for exactly one scan
@@ -1217,6 +1278,7 @@ export function endWatcherTurn(game) {
   if (p.graceTurns > 0) p.graceTurns -= 1;
   p.mp = MP_PER_TURN;
   p.startTurnPos = { x: p.x, y: p.y };
+  p.stepsThisTurn = 0;
   p.selfNoise = []; // "erased when the Watcher's turn begins" — gone by next turn
   p.muffled = false; // one turn only
   game.turn = "Prisoner";

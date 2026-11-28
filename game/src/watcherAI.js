@@ -20,6 +20,7 @@ import {
   skillUsable,
   objAt,
   quadrantOf,
+  darkLampGroups,
   SKILLS,
 } from "./rules.js";
 import { makeRng } from "./map.js";
@@ -149,6 +150,8 @@ export function playWatcherTurn(game, difficulty = "medium", seed = 1, exposureT
       arg = firstOpenDoor(game);
     } else if (s === SKILLS.DISPATCH) {
       arg = pickDispatchQuadrant(game);
+    } else if (s === SKILLS.RESTORE) {
+      arg = pickRestoreQuadrant(game);
     }
     const r = useSkill(game, s, arg);
     if (r.ok) actions.push({ type: "skill", skill: s });
@@ -172,11 +175,29 @@ function pickSkills(game, tuning, rng) {
   // Preference order reflects value: catching someone beats setting up.
   // DISPATCH leads — unlike a scan/bluff/lock, it's an independent capture
   // roll that doesn't depend on this turn's own gaze wedge landing right.
-  const order = [SKILLS.DISPATCH, SKILLS.WIDE_SCAN, SKILLS.ECHO, SKILLS.DOUBLE_BLUFF, SKILLS.LOCK];
+  // RESTORE sits second: lighting the quadrant the evidence points at makes
+  // the scans that follow count. It is only offered when there IS evidence
+  // pointing at a dark quadrant (see pickRestoreQuadrant) — otherwise it would
+  // light up the spawn's deliberately dark opening on round two.
+  const order = [SKILLS.DISPATCH, SKILLS.RESTORE, SKILLS.WIDE_SCAN, SKILLS.ECHO, SKILLS.DOUBLE_BLUFF, SKILLS.LOCK];
   for (const s of order) {
-    if (skillUsable(game, s)) return [s];
+    if (!skillUsable(game, s)) continue;
+    if (s === SKILLS.RESTORE && pickRestoreQuadrant(game) == null) continue;
+    return [s];
   }
   return [];
+}
+
+// Relight where a live noise marker is, and only if that quadrant actually
+// has a dark, uncut lamp. Reads noise and lamp state — both public to the
+// tower — and never a prisoner's position.
+function pickRestoreQuadrant(game) {
+  let best = null, bestTtl = -1;
+  for (const n of game.noise) {
+    const q = quadrantOf(game, n.x, n.y);
+    if (n.ttl > bestTtl && darkLampGroups(game, q).length) { bestTtl = n.ttl; best = q; }
+  }
+  return best;
 }
 
 // Send guards where the evidence points: the freshest live noise tile's
@@ -212,4 +233,4 @@ function firstOpenDoor(game) {
   return null;
 }
 
-export { scoreDirections, blendSuspicion, pickSkills };
+export { scoreDirections, blendSuspicion, pickSkills, pickRestoreQuadrant };

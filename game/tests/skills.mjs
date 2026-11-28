@@ -89,9 +89,9 @@ async function startAs(page, btn) {
 
   await page.waitForTimeout(300);
   const chips = await page.$$eval("#skillBar .skill-chip", (els) => els.length);
-  check(chips === 5, `skill bar renders all five skills (got ${chips})`);
+  check(chips === 6, `skill bar renders all six skills (got ${chips})`);
   const controlsHint = await page.$eval("#hint", (el) => el.textContent);
-  check(controlsHint.includes("5-9: skills"), `keyboard hint advertises all five skill keys (got ${JSON.stringify(controlsHint)})`);
+  check(controlsHint.includes("5-0: skills"), `keyboard hint advertises all six skill keys (got ${JSON.stringify(controlsHint)})`);
 
   // Unavailable actions must explain their precondition instead of merely
   // playing a blocked sound. Echo begins unavailable because no noise exists.
