@@ -250,3 +250,16 @@ None of these fixes N≥3. That needs a decision about scaling the Watcher with 
   | E | 29.5–35.3 |
 
   **[inferred]** Crates and items are scaled up to match, and dawn is provisionally round 28, pending the balance harness.
+
+### Balance on the rings map (AI vs AI, 20–30 games per cell)
+Medium-difficulty Watcher win rate, against a target of 45–55%:
+
+| Prisoners | Watcher win |
+|---|---|
+| N=1 | 95% |
+| N=3 | 47–60% |
+| N=6 | 5–17% |
+
+- Every capture so far happens under Alarm.
+- Most send-backs happen in ring A, the atrium.
+- No single global number closes the gap between N=3 and N=6, so an N-dependent rule is needed: an escape target, dawn length or Watcher actions that scale with N. Pending the owner's decision.
