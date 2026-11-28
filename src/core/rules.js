@@ -2,7 +2,7 @@
 // A game is { map, s } where `map` is static and `s` is the mutable state.
 // Only `s` is snapshotted for undo and replay.
 import {
-  T, SURF, RULES, BANDS, NOISY, LOUD_EVEN_SNEAKING, SOFTENED, ITEMS, ARCHETYPES, DIRS,
+  T, SURF, RULES, VARIANTS, BANDS, NOISY, LOUD_EVEN_SNEAKING, SOFTENED, ITEMS, ARCHETYPES, DIRS,
 } from './constants.js';
 import {
   idx, xy, inBounds, inWedge, inCast, headingAngle, visibleFromTower, sectorOf, octantOf,
@@ -280,13 +280,15 @@ export function prisonerAction(game, a) {
       }
       if (cost > p.mp) return fail(`Needs ${cost} movement, ${p.mp} left.`);
       if (p.holdStill) return fail('You are holding still this turn.');
+      if (VARIANTS.huntedBlocksExit && p.hunted > 0 && isExitTile(game, i)) return fail('The alarm is on you. Lose the hunt before you slip out.');
       const d = s.doors[i];
       if (d && !d.open) {
         d.open = true;
         if (p.gait !== 'sneak' || map.type[i] === T.DOOR) addClue(game, p, i, 'door', { surface: 'door' });
       }
       p.mp -= cost; p.tile = i; p.moved = true; p.pick = null; p.pry = 0;
-      if (stepIsNoisy(game, p, i) || echoAt(game, i)) addClue(game, p, i, 'step');
+      if (VARIANTS.huntedTracked && p.hunted > 0) addClue(game, p, i, 'step', { loud: true });
+      else if (stepIsNoisy(game, p, i) || echoAt(game, i)) addClue(game, p, i, 'step');
       emit(s, { type: 'move', pid: p.id, tile: i });
       if (isExitTile(game, i)) {
         const via = { [T.GATE]: 'gate', [T.CHUTE]: 'laundry chute', [T.SEWER]: 'sewer', [T.WINDOW]: 'window' }[map.type[i]];
@@ -336,6 +338,7 @@ export function prisonerAction(game, a) {
       addClue(game, p, i, 'smash', { surface: SURF.GLASS, loud: !muffled, muffled });
       log(s, muffled ? 'A muffled crack of glass.' : 'Glass shatters!', 'all');
       emit(s, { type: 'smash', pid: p.id, tile: i, muffled });
+      if (VARIANTS.smashEndsTurn) { endPrisonerTurn(game); return ok({ turnEnded: true }); }
       return ok();
     }
     case 'pry': {

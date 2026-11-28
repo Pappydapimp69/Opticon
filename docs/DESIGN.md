@@ -188,3 +188,26 @@ These rules change how the game looks and sounds, never the rules engine.
   - Storms throw lightning that shines through the windows and gate into the map, followed by thunder. **[inferred]** Lightning is visual and audio only and reveals nothing to the Watcher.
 - **[owner]** The game has its own score, separate from the menu, and the tension rises with events. That tension comes from dawn approaching, Hunted prisoners, recent sightings, Lockdown, your Dread, and how close the prisoners are to winning.
 - **[owner]** Sounds are muffled by walls between the source and the listener. The listener is your prisoner, or the tower for the Watcher. Rain and music are muffled indoors.
+
+## Balance status and candidate variants [inferred]
+**AI-vs-AI medium results** (60 games per cell), Watcher win rate:
+
+| Prisoners | Watcher win |
+|---|---|
+| N=1 | 38% |
+| N=3 | 28% |
+| N=6 | 25% |
+
+The target is 45–55%.
+
+**Diagnosis**: two-strike capture rarely converts. Across 40 games at N=3 there were 45 Spotted but only 6 Caught, because Hunted prisoners hide under the corridor roof.
+
+**Variant flags** in `VARIANTS` (`src/core/constants.js`), all off by default:
+
+| Flag | Rule | Measured effect |
+|---|---|---|
+| `smashEndsTurn` | Smashing a window ends your turn | no measured effect |
+| `huntedBlocksExit` | A Hunted prisoner cannot use an exit | no measured effect alone |
+| `huntedTracked` | A Hunted prisoner's every step is an exact clue | N=1 rises to 47% (57% with all three); N≥3 does not move |
+
+None of these fixes N≥3. That needs a decision about scaling the Watcher with the number of prisoners, which is pending with the owner.

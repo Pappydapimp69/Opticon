@@ -89,3 +89,6 @@ export const ARCHETYPES = Object.freeze({
 export const ARCHETYPE_ORDER = ['ghost', 'runner', 'tinker', 'trickster', 'lookout', 'brute'];
 
 export const DIRS = { N: [0, -1], E: [1, 0], S: [0, 1], W: [-1, 0] };
+
+/** Rule variants under evaluation (off by default; tests/balance.mjs can toggle them). */
+export const VARIANTS = { smashEndsTurn: false, huntedBlocksExit: false, huntedTracked: false };
