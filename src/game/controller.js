@@ -3,7 +3,7 @@
 // behalf of the seat that canAct, which is the input-authority check.
 import { createGame, act, snapshot, restore, stepCost, skillRegion, stepIsNoisy, tileVisible } from '../core/rules.js';
 import { viewFor, canAct } from '../core/view.js';
-import { T, DIRS, ARCHETYPES, CENTER } from '../core/constants.js';
+import { T, DIRS, ARCHETYPES, CENTER, DAY } from '../core/constants.js';
 import { xy, idx, inBounds, sectorOf, octantOf, angleOf, sectorLabel } from '../core/geometry.js';
 import { neighbours4 } from '../core/mapgen.js';
 
@@ -60,10 +60,90 @@ export class Controller {
     return canAct(this.game, side, side === 'prisoners' ? this.currentPid() : null);
   }
 
+  // ---------- the day: real time turned into fixed rule ticks ----------
+  isDay() { const st = this.game.s.stage; return st === 'day' || st === 'headcount'; }
+  dayHumans() { return [...this.humanPids].filter((pid) => this.game.s.prisoners[pid].status === 'free'); }
+  daySpeed() { return this.cfg.daySpeed || (this.cfg.fast ? 40 : this.humanPids.size === 0 || this.ui.fastForward ? 4 : 1); }
+  dayPassable(i) {
+    const { map, s } = this.game;
+    const t = map.type[i];
+    return t === T.FLOOR || t === T.BUNK || (t === T.BARDOOR && !!s.doors[i]?.open);
+  }
+  /** Route for a prisoner to a tile through the day-walkable ring-1 floor (ignores other prisoners). */
+  dayPath(pid, goal) {
+    const p = this.game.s.prisoners[pid];
+    if (goal === p.tile || !this.dayPassable(goal)) return null;
+    const prev = new Map([[p.tile, -1]]), q = [p.tile];
+    for (let h = 0; h < q.length; h++) {
+      const i = q[h];
+      if (i === goal) break;
+      for (const j of neighbours4(i)) if (!prev.has(j) && this.dayPassable(j)) { prev.set(j, i); q.push(j); }
+    }
+    if (!prev.has(goal)) return null;
+    const path = [];
+    for (let i = goal; i !== p.tile; i = prev.get(i)) path.unshift(i);
+    return path;
+  }
+  setDayDest(pid, goal) {
+    const path = this.dayPath(pid, goal);
+    if (!path) { this.say('No way there by day: the outer rings are bolted until lights out.', true); return false; }
+    (this.ui.dayPaths ||= {})[pid] = path;
+    this.say('');
+    return true;
+  }
+  /** Advance the day. `held` maps pid -> direction from keys or pads (overrides any route). */
+  dayUpdate(t, held = {}) {
+    const s0 = this.game.s;
+    if (this.lastDayT === undefined) this.lastDayT = t;
+    const due = Math.min(this.cfg.fast ? 400 : 12, Math.floor(((t - this.lastDayT) / 1000) * DAY.TICKS_PER_SEC * this.daySpeed()));
+    if (due <= 0) return;
+    this.lastDayT += (due * 1000) / (DAY.TICKS_PER_SEC * this.daySpeed());
+    const paths = (this.ui.dayPaths ||= {});
+    for (let k = 0; k < due && this.isDay(); k++) {
+      const s = this.game.s;
+      for (const pid of this.dayHumans()) {
+        const p = s.prisoners[pid];
+        if (s.tick < p.nextStep) continue;
+        let dir = held[pid] || null;
+        if (dir) delete paths[pid];
+        else if (paths[pid]?.length) dir = this.dirBetween(p.tile, paths[pid][0]);
+        if (!dir) continue;
+        const r = act(this.game, { type: 'step', pid, dir });
+        if (r.ok && paths[pid]?.length && p.tile === paths[pid][0]) paths[pid].shift();
+        else if (!r.ok && paths[pid]?.length) { const goal = paths[pid].at(-1); paths[pid] = this.dayPath(pid, goal) || []; }
+      }
+      const before = s.tick;
+      const r = this.ai.runAiStep(this.game, this.mems, { difficulty: this.cfg.difficulty, seed: this.cfg.seed });
+      if (this.game.s.tick === before && this.isDay()) act(this.game, { type: 'tick' }); // AI did not tick: the clock still runs
+      if (r?.fallback) this.stats.fallbacks++;
+    }
+    if (!this.isDay()) {
+      this.ui.dayPaths = {};
+      this.lastDayT = undefined;
+      // pass-and-play: the shared day screen must not show what the parcels held
+      if (this.both) { this.displayed = 'watcher'; this.gate = { to: 'prisoners' }; this.hooks.onCue({ type: 'gate', to: 'prisoners' }); }
+    }
+    this.refresh();
+    void s0;
+  }
+  inOwnCell(pid) {
+    const p = this.game.s.prisoners[pid];
+    const c = p && this.game.map.cells.find((cc) => cc.bunk === p.home);
+    return !!c && (c.interior.includes(p.tile) || p.tile === c.bunk);
+  }
+  humanCanShakedown() { return this.watcherHuman && this.game.s.stage === 'headcount' && !this.game.s.shakedownUsed; }
+  dayDo(a) {
+    const r = act(this.game, a);
+    if (!r.ok) { this.say(r.error, true); this.hooks.onCue({ type: 'error' }); } else this.say('');
+    this.refresh();
+    return r;
+  }
+
   // ---------- main loop ----------
-  update(t) {
+  update(t, held) {
     if (this.game.s.phase === 'over') return;
     if (this.gate) return;
+    if (this.isDay()) { this.dayUpdate(t, held); return; }
     if (t < this.busyUntil) return;
     // pass-and-play: switch sides behind a gate
     if (this.both && this.actorIsHuman() && this.actorSide() !== this.displayed) {
@@ -135,6 +215,12 @@ export class Controller {
       const alarmOn = (x) => (x.effects || []).some((e) => e.kind === 'alarm' && e.until >= x.round);
       if (alarmOn(v) && !alarmOn(prev)) cues.push({ type: 'alarm' });
       if (!alarmOn(v) && alarmOn(prev)) cues.push({ type: 'alarmEnd' });
+      if (prev.stage !== v.stage) cues.push({ type: 'stage', stage: v.stage, from: prev.stage });
+      if (!prev.hunt && v.hunt) cues.push({ type: 'hunt', sighting: v.sightings.at(-1) });
+      if (v.shakedown && !prev.shakedown) cues.push({ type: 'shakedown', ...v.shakedown });
+      if (v.stage === 'day' || v.stage === 'headcount') {
+        for (const p of v.prisoners) { const q = prev.prisoners[p.id]; if (q && p.parcels > q.parcels) cues.push({ type: 'parcel', pid: p.id, mine: this.humanPids.has(p.id) }); }
+      }
       if (prev.phase !== v.phase) cues.push({ type: 'phase', phase: v.phase });
       if (prev.round !== v.round) cues.push({ type: 'round', round: v.round });
       if (v.phase === 'over' && prev.phase !== 'over') cues.push({ type: 'over', winner: v.winner });
@@ -382,8 +468,10 @@ export class Controller {
         if (p.items.includes('keycard')) out.push({ label: `Keycard ${name} ${arrows[d]}`, a: { type: 'key', dir: d } });
       }
       if (t === T.WINDOW && !s.windows[i]) out.push({ label: `Smash window ${arrows[d]}`, a: { type: 'smash', dir: d } });
+      if (t === T.VENT && s.doors[i]?.locked) out.push({ label: `Force vent ${arrows[d]}${p.force?.vent === i ? ` (${p.force.n}/2)` : ''}`, a: { type: 'force', dir: d } });
     }
     if (map.type[p.tile] === T.SEWER && p.items.includes('crowbar')) out.push({ label: 'Pry grate', a: { type: 'pry' } });
+    if (p.items.includes('dummy') && p.tile === p.home) out.push({ label: 'Leave bed dummy', a: { type: 'dummy' } });
     if (p.archetype === 'tinker' && p.items.includes('scrap')) out.push({ label: 'Craft lockpick', a: { type: 'craft' } });
     if (p.items.includes('mirror') && p.lastTouchedCast) out.push({ label: 'Check mirror', a: { type: 'mirror' } });
     return out;

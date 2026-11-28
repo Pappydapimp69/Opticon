@@ -96,6 +96,8 @@ body.landscape #hud { grid-template-rows: auto 1fr; grid-template-columns: minma
 #hud .top { grid-area: top; display: flex; align-items: center; gap: var(--gap); padding: calc(6px * var(--u)) calc(10px * var(--u));
   background: linear-gradient(180deg, rgba(5,6,8,.9), rgba(5,6,8,0)); }
 #hud .top > * { white-space: nowrap; }
+#hud .top .phase, #hud .top .round { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+body.portrait #hud { grid-template-columns: minmax(0, 1fr); }
 #hud .top .phase { font-family: var(--serif); color: var(--gold-hi); font-size: calc(17px * var(--u)); letter-spacing: .05em; }
 #hud .top .round { color: var(--dim); font-variant-numeric: tabular-nums; }
 #hud .top .spacer { flex: 1; }
@@ -119,7 +121,8 @@ body.landscape #hud .panel { border-top: none; border-left: 1px solid var(--line
 .badge.hunted { color: var(--danger); animation: pulse 1s infinite; }
 .badge.panic { color: #ffb4ae; background: rgba(224,87,79,.2); }
 @keyframes pulse { 50% { opacity: .45; } }
-.actions { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(104px * var(--u)), 1fr)); gap: calc(6px * var(--u)); }
+.actions { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(104px, calc(104px * var(--u))), 1fr)); gap: calc(6px * var(--u)); }
+.actions .btn { min-width: 0; white-space: normal; }
 .actions .btn { width: 100%; padding: 0 calc(6px * var(--u)); font-size: calc(13.5px * var(--u)); }
 .pips { display: inline-flex; gap: 2px; margin-left: 4px; }
 .pips b { width: calc(7px * var(--u)); height: calc(7px * var(--u)); border-radius: 50%; background: rgba(255,255,255,.18); display: inline-block; }

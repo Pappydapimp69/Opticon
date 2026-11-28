@@ -211,10 +211,25 @@ export class Renderer {
       for (const i of ui.candidates) { const [x, y] = xy(i); ctx.strokeRect(ox + x * ts + ts * 0.15, oy + y * ts + ts * 0.15, ts * 0.7, ts * 0.7); }
     }
 
-    if (role !== 'watcher') this.drawPrisoners(ctx, view, ui, tc, ts, t, role);
+    const dayish = view.stage === 'day' || view.stage === 'headcount';
+    if (view.parcels?.length) for (const pc of view.parcels) this.drawParcel(ctx, ...tc(pc.tile), ts, t);
+    if (role !== 'watcher' || dayish) this.drawPrisoners(ctx, view, ui, tc, ts, t, role);
+    if (dayish && ui.daySel !== undefined && view.prisoners[ui.daySel]) {
+      const [x, y] = tc(view.prisoners[ui.daySel].tile);
+      ctx.strokeStyle = '#f3d892'; ctx.lineWidth = Math.max(2, ts * 0.1);
+      ctx.beginPath(); ctx.arc(x, y + ts * 0.05, ts * 0.6, 0, 6.3); ctx.stroke();
+    }
+    if (dayish && ui.dayPath?.length) {
+      ctx.save(); ctx.setLineDash([ts * 0.15, ts * 0.2]); ctx.strokeStyle = 'rgba(243,216,146,0.85)'; ctx.lineWidth = Math.max(2, ts * 0.1);
+      ctx.beginPath(); ctx.moveTo(...tc(ui.dayPath[0].from)); for (const i of ui.dayPath[0].tiles) ctx.lineTo(...tc(i)); ctx.stroke(); ctx.restore();
+    }
 
-    // Night: everything sits in darkness except what some light reaches.
-    this.drawDarkness(ctx, view, role, ui, tc, ts, t, tcx, tcy);
+    // Day is sunlit; at headcount dusk falls; after lights out everything sits in darkness except what some light reaches.
+    if (view.stage === 'day') this.drawSunlight(ctx, t);
+    else this.drawDarkness(ctx, view, role, ui, tc, ts, t, tcx, tcy, view.stage === 'headcount' ? 0.42 : this.lightsOutRamp(t));
+    if (dayish && !this.reduced) this.drawWedge(ctx, tcx, tcy, ts, (t / 60) % 360, 'rgba(255,240,200,0.05)', 'rgba(255,240,200,0.25)', true); // the harmless daytime drill
+    if (role === 'watcher' && view.bedChecks && !dayish) this.drawBedChecks(ctx, view, tc, ts);
+    if (role === 'watcher' && view.stashes?.length && !dayish) for (const i of view.stashes) this.drawParcel(ctx, ...tc(i), ts, t, true);
     if (role !== 'watcher' && view.floorItems) this.drawItemGlints(ctx, view, tc, ts, t);
     this.drawDoorMarks(ctx, view, tc, ts);
     if (ui.guide) this.drawGuide(ctx, ui.guide, tc, ts, t);
@@ -262,7 +277,46 @@ export class Renderer {
     return out;
   }
 
-  drawDarkness(ctx, view, role, ui, tc, ts, t, tcx, tcy) {
+  /** 0..1: lights going out block by block (4 clunks), 1 = full night. */
+  lightsOutRamp(t) {
+    if (!this.lightsOutAt) return 1;
+    const k = Math.floor((t - this.lightsOutAt) / 350) + 1;
+    return Math.max(0.15, Math.min(1, k / 4));
+  }
+  drawSunlight(ctx, t) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.fillStyle = 'rgba(255,236,190,0.35)'; ctx.fillRect(0, 0, this.vw, this.vh);
+    ctx.restore();
+  }
+  /** A paper parcel tied with string (contents unknown). */
+  drawParcel(ctx, x, y, ts, t, ghost = false) {
+    ctx.save();
+    ctx.globalAlpha = ghost ? 0.55 : 1;
+    ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(x - ts * 0.26, y - ts * 0.12, ts * 0.56, ts * 0.42);
+    ctx.fillStyle = '#b48a5a'; ctx.fillRect(x - ts * 0.3, y - ts * 0.2, ts * 0.56, ts * 0.4);
+    ctx.strokeStyle = '#5a3d22'; ctx.lineWidth = Math.max(1, ts * 0.05);
+    ctx.beginPath(); ctx.moveTo(x - ts * 0.02, y - ts * 0.2); ctx.lineTo(x - ts * 0.02, y + ts * 0.2); ctx.moveTo(x - ts * 0.3, y); ctx.lineTo(x + ts * 0.26, y); ctx.stroke();
+    if (ghost) { ctx.fillStyle = '#f3d892'; ctx.font = `800 ${Math.max(8, ts * 0.35)}px system-ui`; ctx.textAlign = 'center'; ctx.fillText('?', x, y - ts * 0.35); }
+    ctx.restore();
+  }
+  /** The Watcher's last bed check: who was in bed, whose bed was empty. */
+  drawBedChecks(ctx, view, tc, ts) {
+    const last = new Map();
+    for (const b of view.bedChecks) for (const c of b.cells) last.set(c.pid, { ...c, round: b.round });
+    for (const [pid, c] of last) {
+      const p = view.prisoners[pid];
+      if (!p || p.home === undefined) continue;
+      const [x, y] = tc(p.home);
+      ctx.font = `800 ${Math.max(8, ts * 0.3)}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const label = c.present ? `in bed · R${c.round}` : `EMPTY · R${c.round}`;
+      const w = ctx.measureText(label).width + 8;
+      ctx.fillStyle = 'rgba(6,8,11,0.8)'; ctx.fillRect(x - w / 2, y + ts * 0.45, w, ts * 0.42);
+      ctx.fillStyle = c.present ? '#9fe0c2' : '#ff8f86'; ctx.fillText(label, x, y + ts * 0.66);
+    }
+  }
+
+  drawDarkness(ctx, view, role, ui, tc, ts, t, tcx, tcy, strength = 1) {
     const dpr = this.dpr;
     const c = this.darkCanvas || (this.darkCanvas = document.createElement('canvas'));
     if (c.width !== this.canvas.width || c.height !== this.canvas.height) { c.width = this.canvas.width; c.height = this.canvas.height; }
@@ -271,7 +325,7 @@ export class Renderer {
     g.clearRect(0, 0, c.width, c.height);
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     const fe = this.flashEnv(t);
-    g.fillStyle = `rgba(2,4,8,${(role === 'watcher' ? 0.78 : 0.86) * (1 - 0.45 * fe)})`;
+    g.fillStyle = `rgba(2,4,8,${(role === 'watcher' ? 0.78 : 0.86) * (1 - 0.45 * fe) * strength})`;
     g.fillRect(0, 0, this.vw, this.vh);
     g.globalCompositeOperation = 'destination-out';
     const hole = (x, y, r, a = 1) => {

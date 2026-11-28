@@ -159,8 +159,15 @@ function dayAction(game, a) {
   if (a.type === 'tick') {
     s.tick += 1;
     if (s.stage === 'day' && s.tick >= DAY.DAY_TICKS) sunset(game);
-    else if (s.stage === 'headcount' && (s.tick >= s.headcountEnd || s.prisoners.every((p) => p.status !== 'free' || (inOwnCell(game, p) && (p.ready || p.ai))))) lightsOut(game);
+    else if (s.stage === 'headcount' && (s.tick >= s.headcountEnd ||
+      (s.shakedownUsed && s.prisoners.every((p) => p.status !== 'free' || (inOwnCell(game, p) && (p.ready || p.ai)))))) lightsOut(game);
     return ok({ tick: s.tick });
+  }
+  if (a.type === 'noshakedown') {
+    if (s.stage !== 'headcount' || s.shakedownUsed) return fail('Nothing to decline.');
+    s.shakedownUsed = true;
+    log(s, 'No shakedown tonight.', 'all');
+    return ok();
   }
   if (a.type === 'shakedown') {
     if (s.stage !== 'headcount') return fail('Shakedowns happen at headcount.');

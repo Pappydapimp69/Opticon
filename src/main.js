@@ -1,6 +1,6 @@
 // App shell: splash → menu → setup → game → results. Routes every input intent
 // to the top layer (gate, modal, screen, or the board).
-import { attachInput, onIntent, isPadHeld, isKeyHeld, lastDevice } from './input/input.js';
+import { attachInput, onIntent, isPadHeld, isKeyHeld, lastDevice, padStates, keyDir } from './input/input.js';
 import { Renderer } from './render/renderer.js';
 import { startSplash } from './ui/splash.js';
 import { applyLayout, boardRect } from './ui/layout.js';
@@ -99,6 +99,7 @@ function openPause() {
 async function startGame(cfg) {
   const ai = await import('./ai/index.js');
   if (new URLSearchParams(location.search).has('fast')) cfg.fast = true; // test switch: no AI delays
+  { const ds = +new URLSearchParams(location.search).get('dayspeed'); if (ds > 0) cfg.daySpeed = ds; } // test switch: day clock speed
   clearScreen();
   S.cfg = cfg; S.mode = 'game'; S.reveal = false; S.beams = [];
   S.hud = buildHud(app);
@@ -107,10 +108,18 @@ async function startGame(cfg) {
   S.ctrl.hints = settings.hints;
   renderer.tokens.clear();
   relayout();
-  requestAnimationFrame(() => { renderer.setArea(boardRect()); renderer.resetCamera('close'); const p = S.ctrl?.me(); renderer.centerOn(p && S.ctrl.humanPids.has(p.id) ? p.tile : idx(CENTER, CENTER), false); });
+  requestAnimationFrame(() => {
+    renderer.setArea(boardRect()); renderer.resetCamera('close');
+    const first = S.ctrl ? [...S.ctrl.humanPids][0] : undefined;
+    const p = first !== undefined ? S.ctrl.game.s.prisoners[first] : null;
+    renderer.centerOn(p ? p.tile : idx(CENTER, CENTER), false);
+  });
   S.hud.addEventListener('click', onHudClick);
-  audio.setScene?.('game');
-  audio.setMusicMood(S.ctrl.role() === 'watcher' ? 'watcher' : 'prisoners');
+  audio.setScene?.('day');
+  audio.play('sunrise');
+  S.padSeat = new Map();
+  S.ctrl.ui.daySel = [...S.ctrl.humanPids][0];
+  toast('Sunrise. The cell doors are open.');
   S.nextStrike = performance.now() + 6000;
   setFocusRoot(S.hud.querySelector('.panel'));
 }
@@ -181,6 +190,21 @@ function onCue(c) {
     }, c.replay ? 900 : 300); break;
     case 'alarm': audio.play('alarm_start'); audio.startSiren?.(); toast('SIRENS. Every gaze now captures.', true); if (role === 'prisoners') gutCheck(0.5); break;
     case 'alarmEnd': audio.stopSiren?.(); toast('The sirens stop.'); break;
+    case 'stage':
+      if (c.stage === 'headcount') { audio.play('sunset_bell'); setTimeout(() => audio.play('headcount'), 1800); toast('Sunset. Lockdown: back to your cell for headcount!', true); }
+      if (c.stage === 'night') {
+        renderer.lightsOutAt = performance.now(); audio.play('lights_out'); audio.setScene?.('game');
+        audio.setMusicMood(S.ctrl.role() === 'watcher' ? 'watcher' : 'prisoners');
+        toast('Lights out. The cells are locked. The escape begins.');
+      }
+      break;
+    case 'hunt':
+      audio.play('missing');
+      toast(`A prisoner is missing! The hunt begins.`, true);
+      if (role === 'prisoners') gutCheck(0.6);
+      break;
+    case 'shakedown': audio.play('shakedown'); toast(`Shakedown: ${pName(c.pid)}'s cell ${c.found ? `searched, ${c.found} parcel${c.found > 1 ? 's' : ''} confiscated` : 'searched, nothing found'}.`, !!c.found); break;
+    case 'parcel': if (c.mine) audio.play('parcel'); break;
     case 'caught': setTimeout(() => { audio.play('caught'); toast(`${pName(c.pid)} caught — dragged to Solitary`, true); }, c.replay ? 1100 : 400); break;
     case 'escape': audio.play('escape'); toast(`${pName(c.pid)} escaped via the ${c.via}!`); break;
     case 'rescue': audio.play('unlock'); toast(`${pName(c.pid)} is free!`); break;
@@ -257,6 +281,14 @@ function onHudClick(e) {
     case 'move': commitMove(); break;
     case 'clearPlan': ctrl.clearPlan(); break;
     case 'guide': settings.exitGuide = settings.exitGuide === false; saveSettings(); break;
+    case 'daysel': ctrl.ui.daySel = +arg; break;
+    case 'daydrop': ctrl.dayDo({ type: 'drop', pid: ctrl.ui.daySel }); break;
+    case 'dayhand': handOff(); break;
+    case 'ready': ctrl.dayDo({ type: 'ready', pid: ctrl.ui.daySel }); break;
+    case 'gohome': { const p = ctrl.game.s.prisoners[ctrl.ui.daySel]; if (p) ctrl.setDayDest(p.id, p.home); break; }
+    case 'shakedown': ctrl.dayDo({ type: 'shakedown', pid: +arg }); break;
+    case 'noshakedown': ctrl.dayDo({ type: 'noshakedown' }); break;
+    case 'ff': ctrl.ui.fastForward = !ctrl.ui.fastForward; break;
     case 'gait': ctrl.do({ type: 'gait', gait: arg }); break;
     case 'interact': { const o = ctrl.interactions()[+arg]; if (o) ctrl.do(o.a); break; }
     case 'skill': prisonerSkill(); break;
@@ -276,6 +308,16 @@ function onHudClick(e) {
     case 'toggleClues': ctrl.ui.cluesOpen = !ctrl.ui.cluesOpen; break;
   }
   S.dirty = true;
+}
+
+/** Hand a parcel to the nearest adjacent teammate. */
+function handOff() {
+  const ctrl = S.ctrl, s = ctrl.game.s, p = s.prisoners[ctrl.ui.daySel];
+  if (!p) return;
+  const [x, y] = xy(p.tile);
+  const mate = s.prisoners.find((q) => q !== p && q.status === 'free' && Math.abs(xy(q.tile)[0] - x) + Math.abs(xy(q.tile)[1] - y) === 1);
+  if (!mate) { ctrl.say('Stand next to a teammate to hand off.', true); return; }
+  ctrl.dayDo({ type: 'handoff', pid: p.id, to: mate.id });
 }
 
 function choose(title, choices) {
@@ -377,9 +419,53 @@ function gameIntent(name, arg) {
   if (name === 'pan') { renderer.pan(arg.dx, arg.dy); return; }
   if (name === 'zoom') { renderer.zoomBy(arg.factor, arg.x, arg.y); return; }
   if (S.reveal) return;
+  if (ctrl.isDay()) { dayIntent(name, arg); return; }
   if (!ctrl.humanCanAct()) return;
   if (ctrl.actorSide() === 'prisoners') prisonerIntent(name, arg);
   else watcherIntent(name, arg);
+}
+
+function dayIntent(name, arg) {
+  const ctrl = S.ctrl, ui = ctrl.ui;
+  const mine = [...ctrl.humanPids].filter((pid) => ctrl.game.s.prisoners[pid].status === 'free');
+  if (!mine.length) return;
+  if (name === 'tap') {
+    const t = renderer.tileAt(arg.x, arg.y);
+    if (t < 0) return;
+    const who = mine.find((pid) => ctrl.game.s.prisoners[pid].tile === t);
+    if (who !== undefined) { ui.daySel = who; renderer.centerOn(t); audio.play('ui_move'); return; }
+    if (ui.daySel === undefined) ui.daySel = mine[0];
+    if (ctrl.setDayDest(ui.daySel, t)) audio.play('ui_move'); else audio.play('ui_error');
+    return;
+  }
+  if (name === 'next' || name === 'prev') {
+    const k = mine.indexOf(ui.daySel);
+    ui.daySel = mine[(k + (name === 'next' ? 1 : mine.length - 1)) % mine.length];
+    renderer.centerOn(ctrl.game.s.prisoners[ui.daySel].tile);
+    return;
+  }
+  if (name === 'confirm') { ctrl.dayDo({ type: 'ready', pid: ui.daySel }); return; }
+  if (name === 'item') { ctrl.dayDo({ type: 'drop', pid: ui.daySel }); return; }
+  if (name === 'skill') { handOff(); return; }
+  if (name === 'back') { const p = ctrl.game.s.prisoners[ui.daySel]; if (p) ctrl.setDayDest(p.id, p.home); }
+}
+
+/** Held keys and each gamepad steer their own prisoner by day (pads claim seats in the order they are first pressed). */
+function dayHeld() {
+  const ctrl = S.ctrl, held = {};
+  const mine = [...ctrl.humanPids].filter((pid) => ctrl.game.s.prisoners[pid].status === 'free');
+  for (const { index, dir } of padStates()) {
+    if (!S.padSeat.has(index)) {
+      const free = mine.find((pid) => ![...S.padSeat.values()].includes(pid));
+      if (free === undefined) continue;
+      S.padSeat.set(index, free);
+      if (padStates().length > 1) toast(`Gamepad ${index + 1} controls ${pName(free)}`);
+    }
+    if (dir) held[S.padSeat.get(index)] = dir;
+  }
+  const k = keyDir();
+  if (k && ctrl.ui.daySel !== undefined) held[ctrl.ui.daySel] = k;
+  return held;
 }
 
 function moveCursor(dir, step = 1) {
@@ -497,7 +583,7 @@ function frame(t) {
   const ctrl = S.ctrl;
   if (S.gate && !(isPadHeld(0) || isKeyHeld('Space') || isKeyHeld('Enter')) && lastDevice() !== 'touch' && lastDevice() !== 'pointer') S.gate.holdCancel();
   if (!ctrl) { if (S.mode !== 'splash') renderer.draw({ view: null }); return; }
-  ctrl.update(t);
+  ctrl.update(t, ctrl.isDay() ? dayHeld() : undefined);
   if (S.dirty && S.hud) { ctrl.guideOn = settings.exitGuide !== false; updateHud(S.hud, ctrl); S.dirty = false; }
   const role = ctrl.role();
   let v = ctrl.prevView;
@@ -540,7 +626,14 @@ function frame(t) {
   }
   S.beams = S.beams.filter((b) => t < b.t0 + b.dur);
   ui.beams = S.beams;
-  if (!S.reveal) ui.exits = ctrl.exits();
+  if (ctrl.isDay()) {
+    ui.daySel = ctrl.ui.daySel;
+    const selP = ctrl.game.s.prisoners[ctrl.ui.daySel];
+    if (selP && renderer.follow !== null) renderer.follow = selP.tile; // the camera walks with your prisoner
+    const path = ctrl.ui.dayPaths?.[ctrl.ui.daySel];
+    if (path?.length) ui.dayPath = [{ from: ctrl.game.s.prisoners[ctrl.ui.daySel].tile, tiles: path }];
+  }
+  if (!S.reveal && !ctrl.isDay()) ui.exits = ctrl.exits(); // exits are bolted by day
   if (role === 'prisoners' && ctrl.humanCanAct() && settings.exitGuide !== false && !S.reveal) ui.guide = guideFor(ctrl);
   renderer.draw({ view: v, role: S.reveal ? 'prisoners' : role, ui, t });
   // Dread vignette & heartbeat for the human prisoner on the clock

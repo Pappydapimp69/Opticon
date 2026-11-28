@@ -10,6 +10,7 @@ const REQUIRED = [
   'drop', 'ui_move', 'ui_select', 'ui_back', 'ui_error', 'turn_start', 'pass_device',
   'dawn', 'splash_eye', 'decoy', 'thunder',
   'alarm_start', 'sent_back', 'sent_back_other', 'spotted_you', 'near_miss',
+  'sunrise', 'sunset_bell', 'headcount', 'lights_out', 'vent_scrape', 'missing', 'parcel', 'shakedown',
 ];
 const SURFACES = ['concrete', 'grate', 'gravel', 'puddle', 'glass', 'cloth', 'metal'];
 
@@ -151,6 +152,7 @@ test('before unlock everything is a silent no-op', () => {
   assert.equal(audio.thunder(), 0);
   audio.setScene('game'); assert.equal(audio.getScene(), 'game');
   audio.setScene('bogus'); assert.equal(audio.getScene(), 'game');
+  audio.setScene('day'); assert.equal(audio.getScene(), 'day');
   audio.setScene('menu'); assert.equal(audio.getScene(), 'menu');
   audio.setIntensity(3); assert.equal(audio.getIntensity(), 1);
   audio.setIntensity(-1); assert.equal(audio.getIntensity(), 0);
@@ -317,4 +319,30 @@ test('siren: idempotent loop on the sfx bus that ducks the music about 40%', asy
   assert.equal(audio.isSirenOn(), false);
   audio.startSiren(); audio.stopSiren();
   for (const n of ['alarm_start', 'sent_back', 'sent_back_other', 'spotted_you', 'near_miss']) audio.play(n);
+});
+
+test('day scene: warm drone, birds, no tension layers; crossfades like the others', async () => {
+  const ctx = FakeAudioContext.last;
+  try {
+    audio.setEnvironment({ rain: 0, indoor: 0 });
+    audio.startMusic(); audio.startAmbience();
+    const o0 = ctx.stats.oscs.length;
+    audio.setScene('day');
+    assert.equal(audio.getScene(), 'day');
+    const built = ctx.stats.oscs.slice(o0);
+    assert.ok(built.some((o) => o.type === 'sawtooth' && near(o.frequency.value, 65.41, 0.01)), 'warm day drone');
+    assert.ok(built.some((o) => o.type === 'sawtooth' && near(o.frequency.value, 65.41 * 1.5, 0.01)), 'open fifth');
+    audio.setIntensity(1);
+    const o1 = ctx.stats.oscs.length;
+    for (let i = 0; i < 12; i++) { ctx.currentTime += 1.5; await sleep(260); }
+    const later = ctx.stats.oscs.slice(o1);
+    assert.ok(!later.some((o) => o.type === 'triangle' && (near(o.frequency.set, 415.3) || near(o.frequency.set, 392))), 'no alarm layer by day');
+    assert.ok(later.some((o) => o.type === 'sine' && o.frequency.set >= 2200 && o.frequency.set <= 4700), 'birds chirp by day');
+    audio.setScene('game'); audio.setScene('day'); audio.setScene('menu');
+    for (const n of ['sunrise', 'sunset_bell', 'headcount', 'lights_out', 'missing', 'parcel', 'shakedown']) audio.play(n);
+    audio.play('vent_scrape', { muffle: 0.7 });
+  } finally {
+    audio.stopMusic(); audio.stopAmbience(); audio.setScene('menu'); audio.setIntensity(0);
+    audio.setEnvironment({ rain: 1, indoor: 0 });
+  }
 });

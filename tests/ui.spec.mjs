@@ -24,12 +24,13 @@ async function open(viewport, { pad = false, query = '' } = {}) {
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   if (pad) {
-    await page.addInitScript(() => {
-      const pad = { index: 0, id: 'Test pad', connected: true, mapping: 'standard', axes: [0, 0, 0, 0],
-        buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) };
-      window.__pad = pad;
-      navigator.getGamepads = () => [pad];
-    });
+    await page.addInitScript((count) => {
+      const mk = (index) => ({ index, id: `Test pad ${index}`, connected: true, mapping: 'standard', axes: [0, 0, 0, 0],
+        buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) });
+      const pads = Array.from({ length: count }, (_, k) => mk(k));
+      window.__pad = pads[0]; window.__pads = pads;
+      navigator.getGamepads = () => pads;
+    }, pad === true ? 1 : pad);
   }
   await page.goto(base + query);
   return { page, ctx, errors };
@@ -41,6 +42,17 @@ async function padPress(page, i) {
   await page.waitForTimeout(120);
 }
 const mode = (page) => page.evaluate(() => window.__opticon.mode);
+/** Through the day: press Ready in the cell, then again at headcount, until lights out. */
+async function skipDay(page) {
+  for (let k = 0; k < 40; k++) {
+    const st = await page.evaluate(() => window.__opticon.ctrl.game.s.stage);
+    if (st === 'night') return true;
+    const b = await page.$('[data-act="ready"]:not([disabled])');
+    if (b) await b.click().catch(() => {});
+    await page.waitForTimeout(250);
+  }
+  return false;
+}
 async function layoutOk(page, label) {
   const r = await page.evaluate(() => {
     const over = document.scrollingElement.scrollWidth > window.innerWidth + 1;
@@ -120,12 +132,18 @@ for (const [w, h] of VIEWPORTS) {
 
 // 4. Pass-and-play: the gate hides the Watcher's view until the hold completes.
 {
-  const { page, ctx, errors } = await open({ width: 844, height: 390 });
+  const { page, ctx, errors } = await open({ width: 844, height: 390 }, { query: '?dayspeed=20' });
   await page.keyboard.press('Enter'); await page.waitForTimeout(400);
   await page.click('[data-go="hotseat"]');
   for (let k = 0; k < 3; k++) await page.click('[data-act="fewer"]');
   await page.click('[data-act="start"]');
   await page.waitForFunction(() => window.__opticon.ctrl);
+  await page.waitForTimeout(300);
+  check(await skipDay(page), 'pass-and-play: Ready twice takes the day to lights out');
+  await page.waitForTimeout(300);
+  const lo = await page.evaluate(() => ({ gate: !!window.__opticon.gate, to: window.__opticon.ctrl.gate?.to }));
+  check(lo.gate && lo.to === 'prisoners', `at lights out the screen goes black before parcels are unwrapped (${JSON.stringify(lo)})`);
+  await page.keyboard.down('Space'); await page.waitForTimeout(1100); await page.keyboard.up('Space');
   await page.waitForTimeout(300);
   await page.click('[data-act="end"]'); await page.click('[data-act="end"]');
   await page.waitForTimeout(500);
@@ -165,7 +183,7 @@ for (const [w, h] of VIEWPORTS) {
 
 // 6. Owner requests: dark map, large tiles, skill pop-ups, routes that cost nothing until confirmed.
 {
-  const { page, ctx, errors } = await open({ width: 390, height: 844 });
+  const { page, ctx, errors } = await open({ width: 390, height: 844 }, { query: '?dayspeed=20' });
   await page.keyboard.press('Enter'); await page.waitForTimeout(400);
   await page.click('[data-go="solo-prisoners"]');
   await page.click('[data-act="info"][data-k="0"]');
@@ -179,7 +197,8 @@ for (const [w, h] of VIEWPORTS) {
   for (let k = 0; k < 3; k++) await page.click('[data-act="fewer"]');
   await page.click('[data-act="start"]');
   await page.waitForFunction(() => window.__opticon.ctrl);
-  await page.waitForTimeout(1500);
+  check(await skipDay(page), 'solo: the day ends with Ready and lights out follows');
+  await page.waitForTimeout(2200);
   const ts = await page.evaluate(() => window.__opticon.renderer.ts());
   check(ts >= 36, `tiles are large on a phone (${ts.toFixed(1)}px)`);
   const lum = await page.evaluate(() => {
@@ -204,6 +223,57 @@ for (const [w, h] of VIEWPORTS) {
   const done = await page.evaluate(() => { const p = window.__opticon.ctrl.me(); return { tile: p.tile, mp: p.mp, plan: window.__opticon.ctrl.ui.plan.length }; });
   check(done.tile !== before.tile && done.mp < before.mp && done.plan === 0, `Move walks the route and only then spends movement (${JSON.stringify(done)})`);
   check(errors.length === 0, `owner requests: no console errors ${errors.join(' | ')}`);
+  await ctx.close();
+}
+
+// 7. The day: tap to walk, two gamepads at once, Shakedown at headcount, lights out to the night HUD.
+{
+  const { page, ctx, errors } = await open({ width: 1280, height: 800 }, { pad: 2, query: '?dayspeed=6' });
+  await page.waitForTimeout(400);
+  await page.keyboard.press('Enter'); await page.waitForTimeout(400);
+  await page.click('[data-go="hotseat"]');
+  await page.click('[data-act="fewer"]'); await page.click('[data-act="fewer"]'); // 2 prisoners
+  await page.click('[data-act="toggleW"]'); // Watcher AI
+  await page.click('[data-act="start"]');
+  await page.waitForFunction(() => window.__opticon.ctrl?.game.s.stage === 'day');
+  await page.waitForTimeout(400);
+  const plan = await page.evaluate(() => {
+    const c = window.__opticon.ctrl;
+    return [0, 1].map((pid) => { const p = c.game.s.prisoners[pid]; const door = c.game.map.cells.find((x) => x.bunk === p.home).door; const path = c.dayPath(pid, door); return { pid, from: p.tile, dir: path ? c.dirBetween(p.tile, path[0]) : null }; });
+  });
+  const BTN = { N: 12, S: 13, W: 14, E: 15 };
+  await page.evaluate((plan) => { for (const pl of plan) if (pl.dir) window.__pads[pl.pid].buttons[{ N: 12, S: 13, W: 14, E: 15 }[pl.dir]] = { pressed: true, value: 1 }; }, plan);
+  await page.waitForTimeout(1200);
+  await page.evaluate(() => { for (const p of window.__pads) for (const b of p.buttons) { b.pressed = false; b.value = 0; } });
+  const moved = await page.evaluate((plan) => plan.map((pl) => window.__opticon.ctrl.game.s.prisoners[pl.pid].tile !== pl.from), plan);
+  check(moved[0] && moved[1], `two gamepads walk two prisoners at the same time (${JSON.stringify(moved)})`);
+  // tap to walk: tap the selected prisoner's bunk
+  const tgt = await page.evaluate(() => { const S = window.__opticon, p = S.ctrl.game.s.prisoners[S.ctrl.ui.daySel], o = S.renderer.origin(); const x = p.home % 85, y = Math.floor(p.home / 85); return { x: o.ox + (x + 0.5) * o.ts, y: o.oy + (y + 0.5) * o.ts }; });
+  await page.mouse.click(tgt.x, tgt.y);
+  await page.waitForTimeout(1500);
+  const home = await page.evaluate(() => { const c = window.__opticon.ctrl, p = c.game.s.prisoners[c.ui.daySel]; return p.tile === p.home; });
+  check(home, 'tapping a tile by day walks the prisoner there');
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/day-2pads.png` });
+  check(errors.length === 0, `day: no console errors ${errors.join(' | ')}`);
+  await ctx.close();
+}
+{
+  const { page, ctx, errors } = await open({ width: 1280, height: 800 }, { query: '?dayspeed=16' });
+  await page.keyboard.press('Enter'); await page.waitForTimeout(400);
+  await page.click('[data-go="solo-watcher"]');
+  await page.click('[data-act="start"]');
+  await page.waitForFunction(() => window.__opticon.ctrl?.game.s.stage === 'headcount', null, { timeout: 30000 }).catch(() => {});
+  const btn = await page.$('[data-act="shakedown"]');
+  check(!!btn, 'Watcher: at headcount the Shakedown picker appears');
+  if (btn) { await page.locator('[data-act="shakedown"]').first().click({ timeout: 5000 }).catch(() => {}); await page.waitForTimeout(150); }
+  const sd = await page.evaluate(() => window.__opticon.ctrl.game.s.shakedown);
+  check(!!sd, `the Shakedown searches a cell (${JSON.stringify(sd)})`);
+  await page.waitForFunction(() => window.__opticon.ctrl?.game.s.stage === 'night', null, { timeout: 30000 }).catch(() => {});
+  await page.waitForTimeout(400);
+  const night = await page.evaluate(() => ({ stage: window.__opticon.ctrl.game.s.stage, hunt: window.__opticon.ctrl.game.s.hunt, quiet: /Quiet/.test(document.querySelector('#hud .round')?.textContent || '') }));
+  check(night.stage === 'night' && !night.hunt && night.quiet, `lights out reaches the quiet night HUD (${JSON.stringify(night)})`);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/lights-out.png` });
+  check(errors.length === 0, `watcher day: no console errors ${errors.join(' | ')}`);
   await ctx.close();
 }
 

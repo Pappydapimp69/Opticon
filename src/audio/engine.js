@@ -13,12 +13,13 @@
 // Scenes: setScene('menu') is the menu score and outdoor rain; setScene('game') crossfades to
 // a sparse percussive score layered by setIntensity(), with weather and walls from
 // setEnvironment({ rain, indoor }). One-shots take opts.muffle / opts.distance for walls.
+// setScene('day') is a warmer, slower game score (no tension layers) plus birds and a yard murmur.
 //
 // Hidden information: this module takes only sound names and options. It never reads
 // game state; callers decide what each viewer may hear (src/core/view.js).
 
 import {
-  RECIPES, RECIPE_NAMES, DISTANCE_AWARE, RECIPE_BUS, makeKit, makeNoiseBuffer, heartbeat, drip,
+  RECIPES, RECIPE_NAMES, DISTANCE_AWARE, RECIPE_BUS, makeKit, makeNoiseBuffer, heartbeat, drip, birdCall,
   thunderDelay, mtof, rand, pick, env, swell, bell, burst, tone,
 } from './sfx.js';
 
@@ -354,9 +355,16 @@ const GAME_TINT = {
   watcher:   { root: 110, cutoff: 1100, bow: 0.25, tick: 3400, tempo: 1.0, cluster: 69 }, // colder, higher
   tense:     { root: 55, cutoff: 650, bow: 0.4, tick: 2700, tempo: 0.85, cluster: 57 },
 };
-const tintOf = () => GAME_TINT[music.mood] || GAME_TINT.prisoners;
+// Day: the same instruments, warmer (an open fifth) and slower, with no tension layers.
+const DAY_TINT = { root: 65.41, ratio: 1.5, cutoff: 700, bow: 0.15, tick: 1800, tempo: 1.4, cluster: 60 };
+const tintOf = (day = music.graph?.day) => (day ? DAY_TINT : GAME_TINT[music.mood] || GAME_TINT.prisoners);
+/** Day honours setIntensity only mildly. */
+const effIntensity = (x, day = music.graph?.day) => (day ? x * 0.5 : x);
 
-function layerLevels(x) {
+function layerLevels(x, day = false) {
+  if (day) {
+    return { drone: 0.04 + 0.03 * x, tick: 0.5 * sstep(0.3, 0.6, x), pulse: 0.5 * sstep(0.4, 0.7, x), tens: 0, alarm: 0 };
+  }
   return {
     drone: 0.035 + 0.07 * x,
     tick: sstep(0.25, 0.4, x),
@@ -367,12 +375,12 @@ function layerLevels(x) {
 }
 
 function gameBeatSec() {
-  const x = music.intSmooth;
+  const x = effIntensity(music.intSmooth);
   return (x >= 0.85 ? 0.62 : x >= 0.6 ? 0.78 : 1.05) * tintOf().tempo;
 }
 
-function buildGameGraph() {
-  const tn = tintOf();
+function buildGameGraph(day = false) {
+  const tn = tintOf(day);
   const t = ctx.currentTime;
   const all = [];
   const G = (v, dest) => { const g = ctx.createGain(); g.gain.value = v; if (dest) g.connect(dest); all.push(g); return g; };
@@ -383,12 +391,12 @@ function buildGameGraph() {
   const O = (type, f) => { const o = ctx.createOscillator(); o.type = type; o.frequency.value = f; all.push(o); return o; };
 
   const out = G(0.0001, nodes.music);
-  const lv = layerLevels(music.intSmooth);
+  const lv = layerLevels(music.intSmooth, day);
   // bowed drone: two saws an octave apart plus band-passed noise "bow hair"
   const droneGain = G(lv.drone, out);
   const droneLP = F('lowpass', tn.cutoff, 1.2, droneGain);
   const o1 = O('sawtooth', tn.root);
-  const o2 = O('sawtooth', tn.root * 2.006);
+  const o2 = O('sawtooth', tn.root * (tn.ratio || 2.006));
   o1.connect(droneLP); o2.connect(droneLP);
   const bowSrc = ctx.createBufferSource();
   bowSrc.buffer = noiseBuf; bowSrc.loop = true; bowSrc.playbackRate.value = 0.7;
@@ -413,13 +421,13 @@ function buildGameGraph() {
   const srcs = [o1, o2, bowSrc, lfo, lfo2];
   for (const s of srcs) s.start(t);
   out.gain.setTargetAtTime(1.4, t, 1.0); // ~3 s crossfade in
-  return { kind: 'game', out, srcs, all, o1, o2, droneLP, droneGain, bowF, bowGain, lfoDepth, tick, pulse, tens, alarm, bells };
+  return { kind: 'game', day, out, srcs, all, o1, o2, droneLP, droneGain, bowF, bowGain, lfoDepth, tick, pulse, tens, alarm, bells };
 }
 
 function retuneGame(g, t) {
   const tn = tintOf();
   g.o1.frequency.setTargetAtTime(tn.root, t, 2);
-  g.o2.frequency.setTargetAtTime(tn.root * 2.006, t, 2);
+  g.o2.frequency.setTargetAtTime(tn.root * (tn.ratio || 2.006), t, 2);
   g.droneLP.frequency.setTargetAtTime(tn.cutoff, t, 2);
   g.lfoDepth.gain.setTargetAtTime(tn.cutoff * 0.4, t, 2);
   g.bowF.frequency.setTargetAtTime(tn.root * 6, t, 2);
@@ -430,7 +438,7 @@ function applyIntensity() {
   const g = music.graph;
   if (!g || g.kind !== 'game') return;
   const t = ctx.currentTime;
-  const lv = layerLevels(music.intensity);
+  const lv = layerLevels(music.intensity, g.day);
   for (const key of ['drone', 'tick', 'pulse', 'tens', 'alarm']) {
     const node = key === 'drone' ? g.droneGain : g[key];
     node.gain.setTargetAtTime(lv[key], t, 1.2);
@@ -439,7 +447,7 @@ function applyIntensity() {
 
 function gameBeat(t, n) {
   const g = music.graph;
-  const x = music.intSmooth;
+  const x = effIntensity(music.intSmooth, g.day);
   const tn = tintOf();
   const beat = gameBeatSec();
   if (x > 0.22) { // clock: tick-tock
@@ -457,7 +465,7 @@ function gameBeat(t, n) {
   }
   if (n % 8 !== 0) return;
   const phrase = beat * 8;
-  if (x > 0.45) { // tension strings: a tremolo cluster
+  if (x > 0.45 && !g.day) { // tension strings: a tremolo cluster
     const k = makeKit(ctx, g.tens, noiseBuf, t);
     const bp = k.filter('bandpass', 1100, 1);
     const trem = k.gain(0.5);
@@ -470,7 +478,7 @@ function gameBeat(t, n) {
     bp.connect(trem).connect(sw).connect(g.tens);
     retire(k);
   }
-  if (x > 0.78) { // soft two-tone alarm, low and rounded
+  if (x > 0.78 && !g.day) { // soft two-tone alarm, low and rounded
     const k = makeKit(ctx, g.alarm, noiseBuf, t);
     const lp = k.filter('lowpass', 1400, 0.7);
     lp.connect(g.alarm);
@@ -488,12 +496,12 @@ function gameBeat(t, n) {
     const lp = k.filter('lowpass', 700, 0.8);
     const sw = k.gain();
     swell(sw.gain, t, 2.5, 0.03, 0.5, 2.5);
-    for (const m of [0, 1, 6]) k.osc('sawtooth', mtof(tn.cluster + m), t, 5.6).connect(lp);
+    for (const m of g.day ? [0, 7, 16] : [0, 1, 6]) k.osc('sawtooth', mtof(tn.cluster + m), t, 5.6).connect(lp);
     lp.connect(sw).connect(g.out);
     retire(k);
   } else if (r < 0.45) { // a far bell
     const k = makeKit(ctx, g.bells, noiseBuf, t + rand(0, beat * 4));
-    bell(k, { f: mtof(pick([81, 82, 87, 88])), peak: 0.04, d: 3 });
+    bell(k, { f: mtof(pick(g.day ? [72, 76, 79, 84] : [81, 82, 87, 88])), peak: 0.04, d: 3 });
     retire(k);
   }
 }
@@ -512,7 +520,7 @@ function fadeOutGraph(g, tc, ms) {
 
 function startMusicNow() {
   if (!ready() || music.graph) return;
-  music.graph = scene === 'game' ? buildGameGraph() : buildMusicGraph();
+  music.graph = scene === 'menu' ? buildMusicGraph() : buildGameGraph(scene === 'day');
   music.next = ctx.currentTime + 0.1;
   music.chord = 'i';
   music.beat = 0;
@@ -538,7 +546,7 @@ function swapScore() {
 
 // ---- ambience -------------------------------------------------------------------------
 
-const amb = { on: false, graph: null, nextGust: 0, nextDrip: 0, nextPatter: 0 };
+const amb = { on: false, graph: null, nextGust: 0, nextDrip: 0, nextPatter: 0, nextBird: 0 };
 const envState = { rain: 1, indoor: 0 };
 
 /** The menu always hears today's outdoor rain; the game hears setEnvironment(). */
@@ -556,6 +564,8 @@ function applyEnv(tc = 0.7) {
   g.rainGain.gain.setTargetAtTime(e.rain, t, tc);
   g.windGain.gain.setTargetAtTime(0.5 * (1 - e.rain), t, tc);
   g.roofGain.gain.setTargetAtTime(roofLevel(e), t, tc);
+  g.dayGain.gain.setTargetAtTime(scene === 'day' ? 1 : 0, t, tc);
+  g.birds.gain.setTargetAtTime(1 - 0.8 * e.rain, t, tc);
 }
 
 function startAmbienceNow() {
@@ -571,6 +581,14 @@ function startAmbienceNow() {
   const windGain = G(0.5 * (1 - e.rain), out);
   const windGust = G(0.6, windGain);
   const roofGain = G(roofLevel(e), out);
+  // day: birds and a distant yard murmur
+  const dayGain = G(scene === 'day' ? 1 : 0, out);
+  const birds = G(1 - 0.8 * e.rain, dayGain);
+  const murmurLP = ctx.createBiquadFilter();
+  murmurLP.type = 'lowpass'; murmurLP.frequency.value = 1400; murmurLP.Q.value = 0.5;
+  all.push(murmurLP);
+  const murmur = G(0.5, murmurLP);
+  murmurLP.connect(G(0.6, dayGain));
   const layer = (type, f, q, v, rate, p, dest) => {
     const s = ctx.createBufferSource();
     s.buffer = noiseBuf;
@@ -600,8 +618,17 @@ function startAmbienceNow() {
   layer('lowpass', 320, 0.7, 0.6, 0.93, 0, gust);        // rumble on roofs
   layer('bandpass', 420, 0.5, 0.5, 0.6, 0, windGust);    // night wind
   layer('bandpass', 190, 0.9, 0.5, 0.8, 0, roofGain);    // drumming on the roof overhead
+  layer('bandpass', 450, 2, 0.5, 0.9, -0.3, murmur);     // yard murmur: two voice-band layers,
+  layer('bandpass', 1100, 3, 0.35, 1.1, 0.3, murmur);    // syllable-modulated below
+  for (const [f, dep] of [[3.3, 0.25], [4.7, 0.2], [0.21, 0.15]]) {
+    const lfo = ctx.createOscillator(); lfo.frequency.value = f;
+    lfo.connect(G(dep, murmur.gain));
+    lfo.start(t);
+    srcs.push(lfo); all.push(lfo);
+  }
   out.gain.setTargetAtTime(1, t, 1.2);
-  amb.graph = { out, rainGain, gust, windGain, windGust, roofGain, srcs, all };
+  amb.graph = { out, rainGain, gust, windGain, windGust, roofGain, dayGain, birds, srcs, all };
+  amb.nextBird = t + rand(0.5, 2);
   amb.nextGust = t + 1;
   amb.nextDrip = t + rand(0.5, 2);
   amb.nextPatter = t + 0.2;
@@ -622,6 +649,13 @@ function scheduleAmbience(now) {
   while (amb.nextDrip < now + AMB_AHEAD) {
     retire(drip(ctx, g.out, noiseBuf, amb.nextDrip, rand(0.5, 1)));
     amb.nextDrip += rand(0.7, 3.5) * (1 + 3 * (1 - e.rain)); // rare drips when dry
+  }
+  if (scene === 'day') {
+    if (amb.nextBird < now) amb.nextBird = now + 0.1;
+    while (amb.nextBird < now + AMB_AHEAD) {
+      retire(birdCall(ctx, g.birds, noiseBuf, amb.nextBird, rand(0.5, 1)));
+      amb.nextBird += rand(1.2, 4.5);
+    }
   }
   if (roofLevel(e) < 0.02) { amb.nextPatter = now + 0.2; return; }
   if (amb.nextPatter < now) amb.nextPatter = now + 0.05;
@@ -810,9 +844,12 @@ export const audio = {
     return playRecipe('thunder', { ...o, distance }) ? thunderDelay(distance) : 0;
   },
 
-  /** 'menu' keeps the menu score and outdoor rain; 'game' crossfades (~3 s) to the in-game score. */
+  /**
+   * 'menu' keeps the menu score and outdoor rain; 'game' crossfades (~3 s) to the in-game score;
+   * 'day' to a warmer, slower variant with birds and a yard murmur (ambience).
+   */
   setScene(s) {
-    if ((s !== 'menu' && s !== 'game') || s === scene) return;
+    if (!['menu', 'game', 'day'].includes(s) || s === scene) return;
     scene = s;
     if (!ready()) return;
     if (music.graph) swapScore();

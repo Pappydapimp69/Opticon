@@ -1,5 +1,5 @@
 // In-game HUD (DOM). Rebuilt from the controller's current view on each change.
-import { ARCHETYPES, ITEMS, OCTANTS, RINGS } from '../core/constants.js';
+import { ARCHETYPES, ITEMS, OCTANTS, RINGS, DAY, QUIET_SKILLS } from '../core/constants.js';
 import { sectorLabel } from '../core/geometry.js';
 import { SURFACE_GLYPH, SURFACE_NAME } from '../render/art.js';
 import { skyFor } from '../game/weather.js';
@@ -30,6 +30,13 @@ export function buildHud(app) {
   return el;
 }
 
+/** Only touch the DOM when the markup changed: a button replaced mid-tap never receives its click. */
+function setHTML(el, html) {
+  if (el.__html === html) return;
+  el.__html = html;
+  el.innerHTML = html;
+}
+
 export function updateHud(hud, ctrl) {
   const v = ctrl.prevView;
   if (!v) return;
@@ -37,9 +44,18 @@ export function updateHud(hud, ctrl) {
   const top = hud.querySelector('.top');
   const phaseEl = top.querySelector('.phase'), roundEl = top.querySelector('.round'), escEl = top.querySelector('.esc-count');
   const turnP = v.turnPid !== null ? v.prisoners[v.turnPid] : null;
-  phaseEl.textContent = v.phase === 'watcher' ? 'Watcher' : v.phase === 'over' ? 'Morning' : `${turnP ? turnP.name : 'Prisoners'}'s move`;
   const sky = skyFor(v.seed, v.round);
-  roundEl.textContent = `R${v.round}/${v.dawn} · ${sky.id[0].toUpperCase() + sky.id.slice(1)}`;
+  const clock = (ticks) => { const sec = Math.max(0, Math.ceil(ticks / DAY.TICKS_PER_SEC)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; };
+  if (v.stage === 'day') {
+    phaseEl.textContent = 'Day';
+    roundEl.textContent = `☀ ${clock(v.dayTicks - v.tick)} to sunset`;
+  } else if (v.stage === 'headcount') {
+    phaseEl.textContent = 'Headcount';
+    roundEl.textContent = `To your cell: ${clock(v.headcountEnd - v.tick)}`;
+  } else {
+    phaseEl.textContent = v.phase === 'watcher' ? 'Watcher' : v.phase === 'over' ? 'Morning' : `${turnP ? turnP.name : 'Prisoners'}'s move`;
+    roundEl.textContent = `${v.hunt ? 'Hunt' : 'Quiet'} · R${v.round}/${v.dawn} · ${sky.id[0].toUpperCase() + sky.id.slice(1)}`;
+  }
   roundEl.title = `Round ${v.round} of ${v.dawn} (dawn ends the night) · ${sky.label}`;
   const escaped = v.prisoners.filter((p) => p.status === 'escaped').length;
   escEl.textContent = `${escaped}/${v.need} out`;
@@ -52,14 +68,56 @@ export function updateHud(hud, ctrl) {
     if (!banner) { banner = document.createElement('div'); banner.className = 'alarm-banner'; hud.appendChild(banner); }
     banner.textContent = al.from > v.round ? `SIRENS: from round ${al.from}, every gaze captures` : `SIRENS: every gaze captures (to round ${al.until})`;
   } else if (banner) banner.remove();
+  if (v.stage === 'day' || v.stage === 'headcount') {
+    setHTML(left, role === 'watcher' ? '' : teamList(v, ctrl));
+    setHTML(panel, role === 'watcher' ? watcherDayPanel(v, ctrl) : dayPanel(v, ctrl));
+    return;
+  }
   if (role === 'watcher') {
     const clues = clueLane(v, ctrl);
-    left.innerHTML = clues;
-    panel.innerHTML = watcherPanel(v, ctrl) + (document.body.classList.contains('portrait') ? `<details class="clue-details" ${ctrl.ui.cluesOpen ? 'open' : ''}><summary class="label" data-act="toggleClues">Clues & sightings</summary>${clues}</details>` : '');
+    setHTML(left, clues);
+    setHTML(panel, watcherPanel(v, ctrl) + (document.body.classList.contains('portrait') ? `<details class="clue-details" ${ctrl.ui.cluesOpen ? 'open' : ''}><summary class="label" data-act="toggleClues">Clues & sightings</summary>${clues}</details>` : ''));
   } else {
-    left.innerHTML = teamList(v, ctrl);
-    panel.innerHTML = prisonerPanel(v, ctrl);
+    setHTML(left, teamList(v, ctrl));
+    setHTML(panel, prisonerPanel(v, ctrl));
   }
+}
+
+const bundles = (n) => n ? `<span class="status">${'▣'.repeat(n)} ${n} parcel${n > 1 ? 's' : ''}</span>` : '<span class="status">no parcels</span>';
+
+function dayPanel(v, ctrl) {
+  const mine = [...ctrl.humanPids].map((pid) => v.prisoners[pid]).filter((p) => p && p.status === 'free');
+  if (!mine.length) return `<div class="msg">The prisoners wander the yard…</div>${ffButton(ctrl)}`;
+  const sel = v.prisoners[ctrl.ui.daySel] && ctrl.humanPids.has(ctrl.ui.daySel) ? ctrl.ui.daySel : mine[0].id;
+  const p = v.prisoners[sel];
+  const chips = mine.map((q) => `<button class="btn small ${q.id === sel ? 'on' : ''}" data-act="daysel" data-arg="${q.id}"><span class="swatch" style="background:${ARCHETYPES[q.archetype].color}"></span>${q.name} ${q.parcels ? '▣'.repeat(q.parcels) : ''}${q.ready ? ' ✓' : ''}</button>`).join('');
+  const inCell = ctrl.inOwnCell(sel);
+  const head = v.stage === 'headcount';
+  return `<div class="row">${chips} ${g('', 'Tab')}</div>
+    <div class="who-card"><span class="swatch" style="background:${ARCHETYPES[p.archetype].color}"></span>
+      <div><div class="name">${p.name} · ${ARCHETYPES[p.archetype].name}</div><div class="arch">${bundles(p.parcels)}. Contents are revealed in your cell at lights out.</div></div><div></div></div>
+    <div class="actions">
+      <button class="btn" data-act="daydrop" ${p.parcels ? '' : 'disabled'} title="Leave a parcel here. Lit floor gets confiscated at lights out; shadow or a roof keeps it as a stash.">Drop parcel</button>
+      <button class="btn" data-act="dayhand" ${p.parcels ? '' : 'disabled'}>Hand to teammate</button>
+      <button class="btn primary" data-act="ready" ${inCell && !p.ready ? '' : 'disabled'}>${p.ready ? 'Ready ✓' : 'Ready in cell'}</button>
+      <button class="btn" data-act="gohome">Walk to my cell</button>
+    </div>
+    <div class="msg ${ctrl.ui.msgErr ? 'err' : ''}">${esc(ctrl.ui.msg || (head ? 'Headcount! Get back to your own cell before time runs out, or lose your parcels.' : 'Tap a prisoner to select, tap a tile to walk there. Pick up parcels; the outer rings stay bolted until lights out.'))}</div>
+    ${ffButton(ctrl)}`;
+}
+
+function watcherDayPanel(v, ctrl) {
+  const rows = v.prisoners.map((p) => `<div class="row between"><span><span class="swatch" style="background:${ARCHETYPES[p.archetype].color}"></span><b>${p.name}</b></span>${bundles(p.parcels)}
+    ${v.stage === 'headcount' && !v.shakedownUsed && p.status === 'free' && ctrl.humanCanShakedown() ? `<button class="btn small danger" data-act="shakedown" data-arg="${p.id}">Search cell</button>` : ''}</div>`).join('');
+  const sd = v.shakedown ? `<div class="msg">Shakedown: ${v.prisoners[v.shakedown.pid].name}, ${v.shakedown.found ? `${v.shakedown.found} confiscated` : 'nothing found'}.</div>`
+    : v.stage === 'headcount' && !v.shakedownUsed && ctrl.humanCanShakedown() ? '<button class="btn small" data-act="noshakedown">No search tonight</button>' : '';
+  return `<div class="label">${v.stage === 'headcount' ? 'Headcount: one Shakedown per day' : 'Day: watch who picks up what. You cannot hunt in daylight.'}</div>
+    <div class="results-list">${rows}</div>${sd}
+    <div class="msg">Parcel contents stay hidden from you. Parcels left in the tower's sight at lights out are confiscated.</div>${ffButton(ctrl)}`;
+}
+
+function ffButton(ctrl) {
+  return ctrl.humanPids.size === 0 ? '' : `<button class="btn small ${ctrl.ui.fastForward ? 'on' : ''}" data-act="ff">${ctrl.ui.fastForward ? 'Fast-forward on' : 'Fast-forward ×4'}</button>`;
 }
 
 function teamList(v, ctrl) {
@@ -118,6 +176,8 @@ function hintLine(ctrl) {
   if (!ctrl.hints) return '';
   return ctrl.role() === 'watcher'
     ? '<div class="msg">Turn up to 90°, commit, then use one skill. Gaze is real; Feint only looks real.</div>'
+    : ctrl.prevView && !ctrl.prevView.hunt && ctrl.prevView.stage === 'night'
+    ? '<div class="msg">Nobody has noticed you are gone… yet. Get out of your cell: pick the lock or force the vent. Leave a bed dummy to fool a bed check.</div>'
     : '<div class="msg">Tap a tile or use the arrows to draw a route, then Move. Nothing is spent until you move. Lit floor is exposed; blue shadow is hidden.</div>';
 }
 
@@ -139,7 +199,8 @@ function watcherPanel(v, ctrl) {
   const list = Object.values(w.skills).map((s, k) => {
     const sel = ctrl.ui.skill === s.id;
     const grade = s.lastGrade ? ` <span class="eta">${s.lastGrade}</span>` : '';
-    return `<button class="btn ${sel ? 'on' : ''} ${s.charges ? '' : 'disabled'}" data-act="wskill" data-arg="${s.id}" title="${esc(s.desc)}">${g('', String(k + 1))}${esc(s.name)}${pips(s.charges)} <span class="eta">${s.charges >= 3 ? '' : esc(s.label)}</span>${grade}</button>`;
+    const locked = !v.hunt && !QUIET_SKILLS.has(s.id);
+    return `<button class="btn ${sel ? 'on' : ''} ${s.charges && !locked ? '' : 'disabled'}" data-act="wskill" data-arg="${s.id}" title="${esc(locked ? 'Locked until a prisoner is noticed missing.' : s.desc)}">${g('', String(k + 1))}${esc(s.name)}${locked ? ' <span class="eta">locked</span>' : `${pips(s.charges)} <span class="eta">${s.charges >= 3 ? '' : esc(s.label)}</span>${grade}`}</button>`;
   }).join('');
   let opts = '';
   const sk = ctrl.ui.skill;
@@ -149,7 +210,8 @@ function watcherPanel(v, ctrl) {
     if (['voice', 'floodlight', 'echo', 'lockdown'].includes(sk)) opts += `<div class="msg">Tap the board or move the cursor to aim: ${esc(ctrl.targetLabel())}</div>`;
     opts = `<div class="msg">${esc(def.desc)}</div>${opts}<div class="row"><button class="btn primary" data-act="cast">${g('A', 'Enter')} ${sk === 'feint' ? 'Cast Feint' : sk === 'gaze' ? 'Cast Gaze' : sk === 'alarm' ? 'Sound the Alarm' : `Use ${esc(def.name)}`}</button><button class="btn" data-act="cancel">${g('B', 'Esc')} Back</button></div>`;
   }
-  return `<div class="label">Committed: ${['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][w.heading]}. One skill ${g('X / ▲▼', '1–6')}</div>
+  return `${v.hunt ? '' : '<div class="msg">Quiet night: your Gaze only checks beds until someone is missing. An empty bed, or a prisoner out of their cell, starts the hunt.</div>'}
+    <div class="label">Committed: ${['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][w.heading]}. One skill ${g('X / ▲▼', '1–7')}</div>
     <div class="actions">${list}<button class="btn" data-act="pass">${g('RT', 'T')} Pass</button></div>${opts}
     <div class="msg ${ctrl.ui.msgErr ? 'err' : ''}">${esc(ctrl.ui.msg || '')}</div>`;
 }

@@ -586,6 +586,167 @@ function nearMiss(k) {
   burst(k, { t: t + 1.9, type: 'lowpass', f: 700, a: 0.08, d: 0.35, peak: 0.05 });
 }
 
+// ---- day and night ------------------------------------------------------------------
+
+/** Soft rising swell with a distant bell. */
+function sunrise(k) {
+  const t = k.t;
+  const lp = k.filter('lowpass', 400, 0.7);
+  glide(lp.frequency, t, 400, 2500, 2.5);
+  const g = k.gain();
+  swell(g.gain, t, 1.5, 0.1, 1.0, 2.0);
+  [130.81, 196, 261.63, 329.63].forEach((f, i) => k.osc(i % 2 ? 'triangle' : 'sawtooth', vary(f, 0.002), t, 4.6).connect(lp));
+  lp.connect(g).connect(k.out);
+  const far = k.filter('lowpass', 2500, 0.7);
+  far.connect(k.out);
+  bell(k, { t: t + 1.2, f: 523.25, peak: 0.07, d: 2.6, dest: far });
+}
+
+/** One heavy bell strike: church-bell partials (hum, prime, minor third, fifth, nominal). */
+function bigBell(k, t, f, v) {
+  burst(k, { t, f: f * 4, q: 2, d: 0.03, peak: 0.25 * v });
+  [[0.5, 0.35, 4.2], [1, 0.3, 3.4], [1.19, 0.18, 2.6], [1.5, 0.1, 2.0], [2.0, 0.12, 1.6]].forEach(([r, a, d]) => {
+    tone(k, { f: f * r, t, a: 0.003, peak: a * v, d });
+  });
+}
+
+/** The prison bell tolls three times with a long decay. */
+function sunsetBell(k) {
+  for (let i = 0; i < 3; i++) bigBell(k, k.t + i * 1.6, 220, 1 - i * 0.1);
+}
+
+/** Short PA klaxon, then a two-tone chime. */
+function headcount(k) {
+  const t = k.t;
+  const bp = k.filter('bandpass', 1000, 1);
+  bp.connect(k.out);
+  for (let i = 0; i < 2; i++) {
+    const tb = t + i * 0.36;
+    const g = k.gain();
+    swell(g.gain, tb, 0.015, 0.2, 0.24, 0.05);
+    g.connect(bp);
+    for (const f of [233.08, 349.23]) k.osc('square', f, tb, 0.33).connect(g);
+  }
+  bell(k, { t: t + 0.85, f: 659.25, peak: 0.16, d: 0.6 });
+  bell(k, { t: t + 1.2, f: 523.25, peak: 0.16, d: 0.9 });
+}
+
+/** Four heavy breaker clunks, each cutting part of the hum, then a deep door-lock slam. */
+function lightsOut(k) {
+  const t = k.t;
+  // the building hum, stepped down by each breaker
+  const hum = k.gain();
+  hum.gain.setValueAtTime(0.0001, t);
+  hum.gain.linearRampToValueAtTime(0.12, t + 0.05);
+  const hlp = k.filter('lowpass', 420, 1);
+  const h1 = k.osc('sawtooth', 60, t, 1.5);
+  const h2 = k.osc('sine', 120, t, 1.5);
+  h1.connect(hlp); h2.connect(hlp);
+  hlp.connect(hum).connect(k.out);
+  for (let i = 0; i < 4; i++) {
+    const tc = t + 0.1 + i * 0.35;
+    tone(k, { t: tc, f: 80, f2: 40, d: 0.22, peak: 0.7 });
+    burst(k, { t: tc, type: 'lowpass', f: 500, d: 0.06, peak: 0.5 });
+    burst(k, { t: tc, type: 'highpass', f: 3000, d: 0.01, peak: 0.15 });
+    hum.gain.setValueAtTime(0.12 * (3 - i) / 4 + 0.0001, tc);
+    h1.frequency.setValueAtTime(60 - i * 3, tc);
+  }
+  // the door-lock slam
+  const ts = t + 0.1 + 4 * 0.35 + 0.2;
+  tone(k, { t: ts, f: 60, f2: 28, d: 0.75, peak: 0.9 });
+  burst(k, { t: ts, type: 'lowpass', f: 700, d: 0.15, peak: 0.6 });
+  ring(k, { t: ts, f: 90, ratios: [1, 1.51, 2.69, 3.9], peak: 0.22, d: 0.8, type: 'triangle' });
+  burst(k, { t: ts + 0.12, f: 1800, q: 3, d: 0.03, peak: 0.25 });
+}
+
+/** Metal grinding in a vent, about 0.8 s. */
+function ventScrape(k) {
+  const t = k.t, dur = 0.8;
+  const s = k.noise(t, dur);
+  const bp = k.filter('bandpass', vary(1800, 0.1), 9);
+  const jit = k.osc('square', rand(11, 15), t, dur);
+  const jd = k.gain(250);
+  jit.connect(jd).connect(bp.frequency);
+  s.connect(bp);
+  const o = k.osc('sawtooth', vary(140), t, dur);
+  const wob = k.osc('sine', rand(6, 9), t, dur);
+  const wd = k.gain(25);
+  wob.connect(wd).connect(o.frequency);
+  const bp2 = k.filter('bandpass', 2200, 6);
+  o.connect(bp2);
+  const stutter = k.gain(0.6);
+  const st = k.osc('square', rand(16, 22), t, dur);
+  const sd = k.gain(0.4);
+  st.connect(sd).connect(stutter.gain);
+  bp.connect(stutter); bp2.connect(stutter);
+  const g = k.gain();
+  swell(g.gain, t, 0.06, 0.6, dur - 0.2, 0.12);
+  stutter.connect(g).connect(k.out);
+}
+
+/** The hunt begins: a sharp two-tone alarm burst and a low drop. */
+function missing(k) {
+  const t = k.t;
+  const bp = k.filter('bandpass', 1500, 1.2);
+  bp.connect(k.out);
+  for (let i = 0; i < 4; i++) {
+    tone(k, { type: 'square', f: i % 2 ? 660 : 880, t: t + i * 0.12, a: 0.004, d: 0.1, peak: 0.22, dest: bp });
+  }
+  const td = t + 0.5;
+  tone(k, { t: td, f: 110, f2: 35, d: 0.9, peak: 0.7, glideDur: 0.8 });
+  const lp = k.filter('lowpass', 1200, 1.5);
+  glide(lp.frequency, td, 1200, 200, 0.9);
+  const g = k.gain();
+  env(g.gain, td, 0.01, 0.18, 0.95);
+  for (const f of [220, 233.08]) {
+    const o = k.osc('sawtooth', f, td, 1.0);
+    glide(o.frequency, td, f, f / 2, 0.9);
+    o.connect(lp);
+  }
+  lp.connect(g).connect(k.out);
+}
+
+/** A soft paper rustle and a tiny chime. */
+function parcel(k) {
+  const n = 6 + Math.floor(Math.random() * 3);
+  for (let i = 0; i < n; i++) {
+    burst(k, { t: k.t + rand(0, 0.35), f: rand(3000, 6000), q: 0.7, a: 0.004, d: rand(0.02, 0.06), peak: rand(0.08, 0.2) });
+  }
+  tone(k, { t: k.t + 0.4, f: 1567.98, d: 0.35, peak: 0.1 });
+  tone(k, { t: k.t + 0.46, f: 2349.32, d: 0.4, peak: 0.07 });
+}
+
+/** Rummaging thuds, then a metal locker bang. */
+function shakedown(k) {
+  const t = k.t;
+  for (let i = 0; i < 5; i++) {
+    const tt = t + rand(0, 0.85);
+    burst(k, { t: tt, type: 'lowpass', f: 300, d: rand(0.05, 0.1), peak: rand(0.25, 0.45) });
+    tone(k, { t: tt, f: rand(100, 140), f2: 70, d: 0.08, peak: 0.25 });
+    if (Math.random() < 0.5) burst(k, { t: tt + 0.03, f: rand(1500, 3000), q: 4, d: 0.03, peak: 0.08 });
+  }
+  const tb = t + 1.0;
+  burst(k, { t: tb, f: 1500, q: 1.2, d: 0.06, peak: 0.5 });
+  tone(k, { t: tb, f: 90, f2: 50, d: 0.3, peak: 0.5 });
+  ring(k, { t: tb, f: vary(180, 0.03), ratios: [1, 1.47, 2.09, 2.83], peak: 0.25, d: 0.8, type: 'triangle' });
+}
+
+/** One bird call: a few fast sine chirps. Used by the day ambience. */
+export function birdCall(ctx, dest, noiseBuf, t, v = 1) {
+  const k = makeKit(ctx, dest, noiseBuf, t);
+  const p = k.pan(rand(-0.9, 0.9));
+  p.connect(dest);
+  const base = rand(2500, 4200);
+  const n = 2 + Math.floor(Math.random() * 4);
+  let tt = t;
+  for (let i = 0; i < n; i++) {
+    const f1 = base * rand(0.9, 1.1);
+    tone(k, { t: tt, f: f1, f2: f1 * rand(1.15, 1.5), a: 0.004, d: rand(0.03, 0.07), peak: 0.05 * v, dest: p, glideDur: 0.04 });
+    tt += rand(0.07, 0.14);
+  }
+  return k;
+}
+
 /** The recipe table. engine.play(name) looks names up here. */
 export const RECIPES = Object.freeze({
   step,
@@ -622,6 +783,14 @@ export const RECIPES = Object.freeze({
   sent_back_other: sentBackOther,
   spotted_you: spottedYou,
   near_miss: nearMiss,
+  sunrise,
+  sunset_bell: sunsetBell,
+  headcount,
+  lights_out: lightsOut,
+  vent_scrape: ventScrape,
+  missing,
+  parcel,
+  shakedown,
 });
 
 /** Recipes that read opts.distance themselves (the engine skips its generic falloff). */

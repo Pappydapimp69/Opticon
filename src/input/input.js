@@ -113,13 +113,38 @@ const prevButtons = new Map();
 const stickArmed = { x: true, y: true };
 let repeatAt = 0, repeatDir = null;
 
+const padDirs = new Map(); // pad index -> held direction 'N'|'E'|'S'|'W'|null (for free-roam walking)
+const padSeen = new Set();
+function heldDir(p) {
+  const b = (i) => !!(p.buttons[i] && (p.buttons[i].pressed || p.buttons[i].value > 0.5));
+  if (b(12)) return 'N'; if (b(13)) return 'S'; if (b(14)) return 'W'; if (b(15)) return 'E';
+  const [ax = 0, ay = 0] = p.axes;
+  if (Math.max(Math.abs(ax), Math.abs(ay)) < 0.5) return null;
+  return Math.abs(ax) > Math.abs(ay) ? (ax > 0 ? 'E' : 'W') : (ay > 0 ? 'S' : 'N');
+}
+/** Every connected pad's held walking direction, for the free-roam day (one pad per prisoner). */
+export function padStates() {
+  return [...padSeen].sort((a, b) => a - b).map((index) => ({ index, dir: padDirs.get(index) ?? null }));
+}
+/** Held arrow/WASD keys as a direction (keyboard walking by day). */
+export function keyDir() {
+  if (held.has('ArrowUp') || held.has('KeyW')) return 'N';
+  if (held.has('ArrowDown') || held.has('KeyS')) return 'S';
+  if (held.has('ArrowLeft') || held.has('KeyA')) return 'W';
+  if (held.has('ArrowRight') || held.has('KeyD')) return 'E';
+  return null;
+}
+
 function pollPads(t) {
   requestAnimationFrame(pollPads);
   const pads = navigator.getGamepads ? navigator.getGamepads() : [];
   for (const p of pads) {
     if (!p) continue;
+    padDirs.set(p.index, heldDir(p));
     const prev = prevButtons.get(p.index) || [];
     const now = p.buttons.map((b) => b.pressed || b.value > 0.5);
+    if (now.some(Boolean) || p.axes.some((a) => Math.abs(a) > 0.6)) padSeen.add(p.index);
+    if (now.some((v, i) => v && !prev[i])) emit('padpress', { pad: p.index, buttons: now.map((v, i) => v && !prev[i]) });
     const anyPress = now.some((v, i) => v && !prev[i]);
     const anyAxis = p.axes.some((a) => Math.abs(a) > 0.6);
     if (anyPress || anyAxis) activePad = p.index;
