@@ -363,8 +363,8 @@ test('movement: sneak doubles cost; clues are surface+sector unless in the wedge
 });
 
 test('dawn scales with team size: bigger teams get a shorter night', () => {
-  assert.equal(newGame(1, 5).s.dawn, 28);
-  assert.equal(newGame(3, 5).s.dawn, 28);
+  assert.equal(newGame(1, 5).s.dawn, 36);
+  assert.equal(newGame(3, 5).s.dawn, 24);
   assert.equal(newGame(6, 5).s.dawn, 18);
   assert.equal(createGame({ seed: 5, dawn: 9, startAt: 'night', prisoners: [{ archetype: 'ghost' }] }).s.dawn, 9, 'explicit dawn wins');
 });

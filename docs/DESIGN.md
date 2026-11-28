@@ -317,3 +317,20 @@ About sealing exits: the premise was true (16 of 20 N=6 games shared an exit), b
 - **Cell locks**: picking one takes 1 turn.
 - **Map**: 85×85. Ring A runs to radius 19, with the common yard to 14 and a roofed canteen and showers. Rings B–E keep their sizes.
 - **[inferred]** The Watcher only knows a cell door or vent as it looked the last time its real beam covered it (`s.doorSeen`). A lock picked in the dark is not "noticed" until a Gaze shows it, which keeps the owner's rule that the hunt starts once the Watcher notices. Before this, the hunt started by round 2–4 from leaked door state.
+
+### Balance after Day and Night (AI vs AI, medium, two seed sets of 40 games each, with the door-state leak fixed)
+**Tested values:**
+
+| Prisoners | Dawn (round) | Watcher wins, set A / set B | Combined |
+|---|---|---|---|
+| 1 | 36 | 53% / 58% | 55% |
+| 3 | 26 | 33% / 50% | |
+| 3 | 24 | 50% / 55% | 52% |
+| 6 | 18 | 38% / 38% | 38% |
+| 6 | 17 | 63% / 58% | 60% |
+
+**Adopted** ([inferred]): `DAWN_BY_N` = 36 for 1 prisoner, 30 for 2, 24 for 3, 21 for 4, 19 for 5, 18 for 6. The values for 2, 4 and 5 are interpolated.
+
+**N=6** cannot be centred with whole rounds. 18 is chosen on the prisoner-friendly side because the owner's latest direction was "the game starts too harsh".
+
+**Map variance**: across 10-seed blocks the Watcher's win rate still ranges about 30–70%.
