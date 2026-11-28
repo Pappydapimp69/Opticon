@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeRng, next } from '../src/core/rng.js';
 import { generateMap, openRegionConnected, neighbours4, REG } from '../src/core/mapgen.js';
-import { T, SIZE, RULES, SURF, CENTER, ZONE, OPEN_ZONES } from '../src/core/constants.js';
+import { T, SIZE, RULES, SURF, CENTER, ZONE, OPEN_ZONES, RINGS } from '../src/core/constants.js';
 import { idx, xy, inWedge, inBeam, radiusOf, visibleFromTower, sectorOf, octantOf, ringOf } from '../src/core/geometry.js';
 import { newCharge, tickCharge, spendCharge, chargeDisplay } from '../src/core/skills.js';
 import { act, createGame, tileVisible, isCovered, checkWin, snapshot } from '../src/core/rules.js';
@@ -44,16 +44,17 @@ test('mapgen: ring walls are barriers when every opening is shut', () => {
 
 test('geometry: one beam through all five rings, narrowing 90/80/70/60/45 degrees', () => {
   const C = CENTER;
-  assert.ok(inWedge(C, C - 8, 0), 'straight north, ring A');
-  assert.ok(!inWedge(C + 11, C, 0), 'east is outside a north beam');
-  assert.ok(inWedge(C + 11, C, 2), 'east beam');
+  assert.ok(inWedge(C, C - 10, 0), 'straight north, ring A');
+  assert.ok(!inWedge(C + 15, C, 0), 'east is outside a north beam');
+  assert.ok(inWedge(C + 15, C, 2), 'east beam');
   // a point 40 degrees off the heading: inside the 90-degree beam near the tower, outside the 45-degree outer beam
   const at = (r, deg) => [Math.round(C + Math.sin((deg * Math.PI) / 180) * r), Math.round(C - Math.cos((deg * Math.PI) / 180) * r)];
-  const [ax, ay] = at(8, 38), [ex, ey] = at(23, 38);
+  const midA = (RINGS[0].r0 + RINGS[0].r1) / 2 + 2, midE = (RINGS[4].r0 + 35) / 2;
+  const [ax, ay] = at(midA, 38), [ex, ey] = at(midE, 38);
   assert.equal(ringOf(ax, ay), 0); assert.equal(ringOf(ex, ey), 4);
   assert.ok(inBeam(ax, ay, 0), 'ring A is 90 degrees wide');
   assert.ok(!inBeam(ex, ey, 0), 'ring E is only 45 degrees wide');
-  const [ex2, ey2] = at(23, 18);
+  const [ex2, ey2] = at(midE, 18);
   assert.ok(inBeam(ex2, ey2, 0), 'ring E still covers 22.5 degrees either side');
 });
 
@@ -70,7 +71,7 @@ test('geometry: walls have 0% see-through; roofs hide; floodlight lifts shadows 
   // The yard tile right behind a crate (radially) is in its gaze shadow
   let checked = 0;
   for (let i = 0; i < m.type.length; i++) {
-    if (m.type[i] !== T.CRATE || radiusOf(...xy(i)) < 14.5) continue; // yard crates: shadows near the tower are shorter than a tile
+    if (m.type[i] !== T.CRATE || radiusOf(...xy(i)) < RINGS[2].r0) continue; // yard crates: shadows near the tower are shorter than a tile
     const [x, y] = xy(i);
     const r = radiusOf(x, y);
     const bx = Math.round(CENTER + ((x - CENTER) * (r + 1)) / r), by = Math.round(CENTER + ((y - CENTER) * (r + 1)) / r);

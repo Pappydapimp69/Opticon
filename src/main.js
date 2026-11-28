@@ -507,7 +507,7 @@ function frame(t) {
     Object.assign(ui, ctrl.watcherPreview());
     // keep the part of the prison the Watcher is aiming at in view
     if (ctrl.humanCanAct() && ui.wedge && renderer.follow !== null && !['voice', 'floodlight', 'echo', 'lockdown'].includes(ctrl.ui.skill)) {
-      const deg = ui.feint ? ui.feint.deg : ui.wedge.deg, r = 12, a = (deg * Math.PI) / 180;
+      const deg = ui.feint ? ui.feint.deg : ui.wedge.deg, r = 18, a = (deg * Math.PI) / 180;
       renderer.follow = idx(Math.round(CENTER + Math.sin(a) * r), Math.round(CENTER - Math.cos(a) * r));
     }
     if (['voice', 'floodlight', 'echo', 'lockdown'].includes(ctrl.ui.skill) && ctrl.ui.cursor >= 0 && renderer.follow !== null) renderer.follow = ctrl.ui.cursor;

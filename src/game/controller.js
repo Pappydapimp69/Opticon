@@ -437,7 +437,7 @@ export class Controller {
   defaultCursorFor(sk) {
     const v = this.prevView;
     const h = v?.watcher?.heading ?? 0;
-    const a = (h * 45 * Math.PI) / 180, r = 11;
+    const a = (h * 45 * Math.PI) / 180, r = 16;
     return idx(Math.round(CENTER + Math.sin(a) * r), Math.round(CENTER - Math.cos(a) * r));
   }
   targetLabel() {

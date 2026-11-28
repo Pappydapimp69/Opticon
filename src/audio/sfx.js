@@ -575,7 +575,7 @@ function nearMiss(k) {
   const lp = k.filter('lowpass', 250, 1);
   glide(lp.frequency, t, 250, 600, 1.0);
   const hg = k.gain();
-  swell(hg.gain, t, 0.9, 0.12, 0.4, 1.0);
+  swell(hg.gain, t, 0.9, 0.07, 0.4, 1.0);
   k.osc('sawtooth', 55, t, 2.4).connect(lp);
   k.osc('sine', 110, t, 2.4).connect(lp);
   lp.connect(hg).connect(k.out);

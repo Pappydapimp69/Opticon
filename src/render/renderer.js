@@ -1,10 +1,10 @@
 // Board renderer. Draws only from a role's view (never game.s).
-import { T, SIZE, CENTER, RINGS, OCTANTS, RING_NAMES } from '../core/constants.js';
+import { T, SIZE, CENTER, RINGS, R, OCTANTS, RING_NAMES } from '../core/constants.js';
 import { xy, idx, visibleFromTower, sectorOf, beamHalf } from '../core/geometry.js';
 import { drawFloor, drawBlock, drawBars, drawPadlock, drawItem, drawFigure, PALETTE, rnd, SURFACE_GLYPH } from './art.js';
 
 const TEX = 36; // static-layer pixels per tile (before DPR)
-const RING_R = [RINGS[0].r0, ...RINGS.slice(0, -1).map((r) => r.r1), 24.9]; // drawn ring edges
+const RING_R = [RINGS[0].r0, ...RINGS.slice(0, -1).map((r) => r.r1), R.OUTER_YARD + 0.1]; // drawn ring edges
 const EDGE = RING_R.at(-1);
 const deg2rad = (d) => (d * Math.PI) / 180;
 
@@ -123,7 +123,7 @@ export class Renderer {
       else if (t === T.CRATE) drawBlock(g, x * s, y * s, s, 1, i, 'crate');
     }
     // the tower
-    const cx = (CENTER + 0.5) * s, cy = (CENTER + 0.5) * s, r = 2.9 * s;
+    const cx = (CENTER + 0.5) * s, cy = (CENTER + 0.5) * s, r = (R.TOWER - 0.1) * s;
     const tg = g.createRadialGradient(cx - r * 0.3, cy - r * 0.4, r * 0.2, cx, cy, r);
     tg.addColorStop(0, '#4a4641'); tg.addColorStop(1, '#1b1a18');
     g.fillStyle = 'rgba(0,0,0,0.5)'; g.beginPath(); g.arc(cx + s * 0.3, cy + s * 0.5, r * 1.05, 0, 6.3); g.fill();
@@ -177,7 +177,7 @@ export class Renderer {
     const [tcx, tcy] = P(CENTER + 0.5, CENTER + 0.5);
 
     // soft ambient glow from the tower behind everything
-    const amb = ctx.createRadialGradient(tcx, tcy, ts * 3, tcx, tcy, ts * 28);
+    const amb = ctx.createRadialGradient(tcx, tcy, ts * 3, tcx, tcy, ts * R.OUTER_YARD * 1.1);
     amb.addColorStop(0, 'rgba(60,48,28,0.55)'); amb.addColorStop(1, 'rgba(5,7,10,0)');
     ctx.fillStyle = amb; ctx.fillRect(0, 0, this.vw, this.vh);
 
@@ -252,8 +252,8 @@ export class Renderer {
     const out = [];
     for (const [k, d] of Object.entries(map.doors)) if (d.kind === 'spoke' || d.kind === 'gate') out.push({ tile: +k, r: 2.6 });
     for (let q = 0; q < 8; q++) {
-      for (const rr of [16.5, 23.2]) {
-        const a = deg2rad(22.5 + 45 * q + (rr > 20 ? 22.5 : 0)), x = Math.round(CENTER + Math.sin(a) * rr), y = Math.round(CENTER - Math.cos(a) * rr);
+      for (const rr of [(RINGS[2].r0 + RINGS[2].r1) / 2, (RINGS[4].r0 + R.OUTER_YARD) / 2]) {
+        const a = deg2rad(22.5 + 45 * q + (rr > RINGS[3].r0 ? 22.5 : 0)), x = Math.round(CENTER + Math.sin(a) * rr), y = Math.round(CENTER - Math.cos(a) * rr);
         const i = idx(x, y);
         if (map.type[i] === T.FLOOR) out.push({ tile: i, r: 2.6 });
       }
@@ -279,7 +279,7 @@ export class Renderer {
       grd.addColorStop(0, `rgba(0,0,0,${a})`); grd.addColorStop(0.55, `rgba(0,0,0,${a * 0.75})`); grd.addColorStop(1, 'rgba(0,0,0,0)');
       g.fillStyle = grd; g.beginPath(); g.arc(x, y, r, 0, 6.3); g.fill();
     };
-    hole(tcx, tcy, ts * (role === 'watcher' ? 8.5 : 7.5), 0.95);
+    hole(tcx, tcy, ts * (R.ATRIUM + (role === 'watcher' ? 2 : 1)), 0.95);
     for (const l of this.lamps(view.map)) {
       const [x, y] = tc(l.tile);
       const fl = 0.85 + 0.15 * Math.sin(t / 230 + l.tile) * Math.sin(t / 510 + l.tile * 3);
@@ -697,7 +697,7 @@ export class Renderer {
 
   drawEye(ctx, cx, cy, ts, role, view, ui, t) {
     // The lens glows; prisoners never see which way it faces (shuttered blinds all round).
-    const r = ts * 1.6;
+    const r = ts * R.TOWER * 0.55;
     const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 1.8);
     const flicker = 0.85 + 0.15 * Math.sin(t / 700) * Math.sin(t / 1300);
     glow.addColorStop(0, `rgba(255,226,160,${0.55 * flicker})`); glow.addColorStop(1, 'rgba(255,200,120,0)');

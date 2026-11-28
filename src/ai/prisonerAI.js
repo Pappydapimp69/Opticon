@@ -2,7 +2,7 @@
 // and its own memory. It keeps a belief over the Watcher's 8 headings, turns
 // it into a soft risk map, and plans with Dijkstra fields whose step costs
 // carry that risk as a penalty (never a hard avoid-filter).
-import { T, RULES } from '../core/constants.js';
+import { T, RULES, SIZE } from '../core/constants.js';
 import { makeRng, next, hash } from '../core/rng.js';
 import {
   NT, mapInfo, visibilityGrid, enterCost, stepNoisy, fieldDijkstra, forwardSearch, pathTo, dirTo,
@@ -19,8 +19,10 @@ export const PRISONER_DIFFICULTY = {
   hard: { risk: 1.2, trust: 0.5, noiseW: 1.2, horizon: 22, stallK: 3, jitter: 0.1, decoy: 1 },
 };
 
-const W_SPOT = 10;   // cost (in movement points) of being Spotted
-const W_CATCH = 45;  // cost of being caught while Hunted
+// Costs (in movement points) of a real hit, by what it does to me:
+const W_SPOT = 6;      // Spotted indoors: Hunted, the next hit sends me back
+const W_OPEN = 16;     // field estimate of being sent back from open ground
+const W_CAPTURE = 70;  // any hit while the Alarm sounds: Solitary
 const FIELD_RISK = 0.22; // share of the end-of-turn risk charged to every tile on a long route
 const ROT = [0.12, 0.2, 0.36, 0.2, 0.12]; // Watcher turn model, offsets -2..2
 const ITEM_KINDS = ['lockpick', 'keycard', 'crowbar', 'scrap'];
@@ -87,10 +89,12 @@ function teamModel(view, tm, mi, P) {
     }
     pWedgeNext[i] = wn; pWedgeCur[i] = view.map.roof[i] ? 0 : wc;
     touch[i] = view.map.roof[i] ? 0 : tc * 0.5;
-    pGaze[i] = vis[i] * wn * gReal * 0.5; // 0.5 ~ chance the band is yours
+    pGaze[i] = vis[i] * wn * gReal; // one beam through every ring: no depth to dodge
   }
+  // Alarm sirens are announced: does it sound in this round's Watcher phase?
+  const alarm = view.effects.some((e) => e.kind === 'alarm' && e.from <= view.round && e.until >= view.round);
   tm.sig = sig;
-  tm.model = { cur, next: nxt, vis, pWedgeNext, pWedgeCur, touch, pGaze, fields: tm.model?.round === view.round ? tm.model.fields : new Map(), round: view.round };
+  tm.model = { cur, next: nxt, vis, pWedgeNext, pWedgeCur, touch, pGaze, alarm, fields: tm.model?.round === view.round ? tm.model.fields : new Map(), round: view.round };
   return tm.model;
 }
 
@@ -141,7 +145,7 @@ function makeCost(ctx, caps, rs) {
       c = enterCost(view, mi, k, 'walk');
       if (!Number.isFinite(c)) return Infinity;
     }
-    let r = FIELD_RISK * tm.pGaze[k] * W_SPOT;
+    let r = FIELD_RISK * tm.pGaze[k] * (tm.alarm ? W_CAPTURE * 0.5 : mi.open[k] ? W_OPEN : W_SPOT);
     if (stepNoisy(view.map.surf[k], 'walk', false, caps.ss)) r += P.noiseW * (0.4 + 2.5 * tm.pWedgeCur[k]);
     c += rs * r;
     if (!caps.cb && ctx.crowbarAt.has(k)) c += 3;
@@ -176,7 +180,7 @@ function exitSources(ctx, caps, rs) {
   }
   if (mi.sewer >= 0) {
     if (view.doors[mi.sewer]?.open) S.push([mi.sewer, 0, 0]);
-    else if (caps.cb) S.push([mi.sewer, 8 + rs * 2 * W_SPOT * tm.pGaze[mi.sewer], 0]);
+    else if (caps.cb) S.push([mi.sewer, 8 + rs * 2 * W_OPEN * tm.pGaze[mi.sewer], 0]);
   }
   return S;
 }
@@ -241,13 +245,13 @@ function huntedRisk(ctx, me) {
   const { view, mi } = ctx;
   const s = [...view.sightings].reverse().find((x) => x.pid === me.id);
   if (!s || me.hunted <= 0) return null;
-  const sa = mi.ang[s.tile], sb = mi.band[s.tile];
+  const sa = mi.ang[s.tile], sb = mi.ring[s.tile];
   const r = new Float64Array(NT);
   for (const i of mi.standList) {
     if (!ctx.tm.vis[i]) continue;
     const ad = angDiff(mi.ang[i], sa);
     const f = ad <= 50 ? 1 : ad <= 95 ? 0.5 : 0.08;
-    r[i] = 0.9 * f * (mi.band[i] === sb ? 1 : 0.45);
+    r[i] = 0.9 * f * (Math.abs(mi.ring[i] - sb) <= 1 ? 1 : 0.6);
   }
   return r;
 }
@@ -257,12 +261,23 @@ function covered(ctx, me, pm, e, stay) {
   return stay && ctx.mi.type[e] === T.BUNK;
 }
 
+/** What a real hit on tile e would cost me: progress lost if sent back, Solitary in an Alarm. */
+function hitCost(ctx, me, e) {
+  const { tm, mi, nominal, home } = ctx;
+  if (tm.alarm) return W_CAPTURE;
+  if (mi.open[e] || me.hunted > 0) {
+    const back = home >= 0 && Number.isFinite(nominal[home]) && Number.isFinite(nominal[e]) ? nominal[home] - nominal[e] : 20;
+    return Math.max(5, Math.min(60, back)) + 3; // + the Dread of being dragged back
+  }
+  return W_SPOT;
+}
+
 function endScore(ctx, me, pm, e, stay, extraPen) {
   const { tm, mi, rs, phi, hr } = ctx;
   let s = Number.isFinite(phi[e]) ? phi[e] : 300 + (Number.isFinite(mi.dExit[e]) ? mi.dExit[e] : 50);
   if (!covered(ctx, me, pm, e, stay)) {
-    const pg = tm.pGaze[e];
-    s += rs * (me.hunted > 0 ? W_CATCH * Math.max(pg * 2, hr ? hr[e] : 0) : W_SPOT * pg);
+    const pg = me.hunted > 0 ? Math.max(tm.pGaze[e] * 2, hr ? hr[e] : 0) : tm.pGaze[e];
+    s += rs * pg * hitCost(ctx, me, e);
   }
   s += rs * tm.touch[e] * (1 + me.dread) * 0.6;
   s += rs * extraPen;
@@ -330,8 +345,8 @@ function decoyTarget(ctx, me, from) {
   for (let dy = -5; dy <= 5; dy++) for (let dx = -5; dx <= 5; dx++) {
     if (dx * dx + dy * dy > 25) continue;
     const x = fx + dx, y = fy + dy;
-    if (x < 0 || y < 0 || x >= 33 || y >= 33) continue;
-    const t = y * 33 + x;
+    if (x < 0 || y < 0 || x >= SIZE || y >= SIZE) continue;
+    const t = y * SIZE + x;
     const ty = mi.type[t];
     if (ty !== T.FLOOR && ty !== T.BUNK && ty !== T.SEWER) continue;
     let v = Math.hypot(dx, dy) + (mi.sec[t] !== mi.sec[from] ? 3 : 0) + 2 * tm.pWedgeCur[t];
@@ -352,6 +367,8 @@ export function prisonerDecide(view, pid, mem, opts = {}) {
   const mi = mapInfo(view.map);
   mem.p ??= {}; mem.team ??= {};
   const pm = (mem.p[pid] ??= { best: Infinity, stall: 0, level: 0, turn: null });
+  // remember my own cell: where I woke up (the eye drags me back there)
+  if (pm.home === undefined) pm.home = view.round <= 1 && !me.moved ? me.tile : -1;
   if (!pm.turn || pm.turn.round !== view.round) {
     pm.turn = { round: view.round, calls: 0, gait: false, pre: false, decoy: false, stallDone: false, fields: new Map() };
   }
@@ -390,7 +407,7 @@ export function prisonerDecide(view, pid, mem, opts = {}) {
   let rs = P.risk * 0.6 ** pm.level * urgency;
   rs = Math.round(rs * 20) / 20;
   const field = cf(rs);
-  const ctx = { ...ctx0, rs, phi: field.dist, goalLabel: field.label[me.tile], hr: huntedRisk({ view, mi, tm }, me) };
+  const ctx = { ...ctx0, rs, phi: field.dist, goalLabel: field.label[me.tile], hr: huntedRisk({ view, mi, tm }, me), nominal, home: pm.home };
 
   const here = me.tile;
   const mp = me.mp;
@@ -478,7 +495,8 @@ export function prisonerDecide(view, pid, mem, opts = {}) {
     }
     // Steady when Dread is high and I am hidden
     const hidden = !tm.vis[here] || mi.type[here] === T.BUNK;
-    if (!me.acted && hidden && me.dread >= 3 && !me.panic && (bestO.b.e === here || (me.dread >= 4 && bestO.s > stay - 3 * rs))) {
+    const steadyAt = tm.alarm ? 1 : 3; // sirens: hunker down where the eye cannot see
+    if (!me.acted && hidden && me.dread >= steadyAt && !me.panic && (bestO.b.e === here || (me.dread >= 4 && bestO.s > stay - 3 * rs))) {
       return { type: 'steady', pid };
     }
     pm.turn.choice = bestO;

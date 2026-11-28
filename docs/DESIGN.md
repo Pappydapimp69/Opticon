@@ -239,3 +239,14 @@ None of these fixes N≥3. That needs a decision about scaling the Watcher with 
   - It has a long recharge and holds at most 1 charge.
   - While it sounds, every real Gaze hit on an uncovered prisoner is a capture to Solitary. Teammates can still rescue from Solitary.
 - **[inferred]** The map is about 51×51. Sectors are 5 rings × 8 octants (A–E). Dawn is retuned for the larger map by the balance harness.
+- **[owner]** Rings are larger, with more space to move. The map is 73×73.
+
+  | Ring | Radius |
+  |---|---|
+  | A | 3.5–13 |
+  | B | 13–19 |
+  | C | 19–25 |
+  | D | 25–29.5 |
+  | E | 29.5–35.3 |
+
+  **[inferred]** Crates and items are scaled up to match, and dawn is provisionally round 28, pending the balance harness.

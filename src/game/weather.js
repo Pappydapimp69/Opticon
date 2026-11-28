@@ -54,6 +54,6 @@ export function occlusion(map, doors, windows, a, b) {
     if (h > 0) walls += h >= 2 ? 1 : 0.5;
   }
   const roofed = map.roof[b] && !map.roof[a] ? 0.25 : 0;
-  const dist = Math.min(1, Math.hypot(x1 - (a % S), y1 - Math.floor(a / S)) / 38);
+  const dist = Math.min(1, Math.hypot(x1 - (a % S), y1 - Math.floor(a / S)) / (SIZE * 0.75));
   return { muffle: Math.min(1, walls * 0.28 + roofed), distance: dist };
 }

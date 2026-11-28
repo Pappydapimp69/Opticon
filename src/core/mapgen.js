@@ -239,7 +239,7 @@ export function generateMap(seed, prisonerCount = 6) {
   }
   if (sewer >= 0) { type[sewer] = T.SEWER; surf[sewer] = SURF.METAL; doors[sewer] = { kind: 'sewer', locked: true, open: false }; }
   const atrium = pool(ZONE.ATRIUM).filter((i) => radiusOf(...xy(i)) > R.TOWER + 1.2);
-  const crateCands = [...atrium.slice(0, 3), ...pool(ZONE.COURTYARD).slice(0, 10), ...pool(ZONE.INNER_YARD).slice(0, 24), ...pool(ZONE.OUTER_YARD).slice(0, 18)];
+  const crateCands = [...atrium.slice(0, 5), ...pool(ZONE.COURTYARD).slice(0, 22), ...pool(ZONE.INNER_YARD).slice(0, 48), ...pool(ZONE.OUTER_YARD).slice(0, 40)];
   const map0 = { type, doors };
   for (const i of crateCands) {
     if (type[i] !== T.FLOOR || nearFeature(i)) continue;
@@ -294,7 +294,7 @@ function placeItems(map, rng, prisonerCount) {
     }
   };
   const Z = ZONE;
-  const lp = Math.max(3, Math.ceil(prisonerCount / 2) + 2);
+  const lp = Math.max(4, Math.ceil(prisonerCount / 2) + 3);
   for (let k = 0; k < lp; k++) put('lockpick', [Z.CELL, Z.WORKSHOP, Z.COURTYARD][k % 3]);
   put('keycard', Z.ATRIUM); put('keycard', Z.GUARD);
   if (prisonerCount >= 4) put('keycard', Z.INNER_YARD);
@@ -302,7 +302,8 @@ function placeItems(map, rng, prisonerCount) {
   put('softsoles', Z.CELL); put('softsoles', Z.WORKSHOP);
   put('rag', Z.WORKSHOP); put('rag', Z.GUARD);
   put('mirror', Z.CELL); put('mirror', Z.COURTYARD);
-  for (const z of [Z.CELL, Z.COURTYARD, Z.INNER_YARD, Z.GUARD]) put('pebbles', z);
+  for (const z of [Z.CELL, Z.COURTYARD, Z.INNER_YARD, Z.GUARD, Z.OUTER_YARD]) put('pebbles', z);
+  put('softsoles', Z.INNER_YARD); put('rag', Z.COURTYARD); put('mirror', Z.GUARD);
   for (const z of [Z.CELL, Z.WORKSHOP, Z.INNER_YARD, Z.GUARD]) put('scrap', z);
   return items;
 }

@@ -1,8 +1,8 @@
 // Game constants. docs/DESIGN.md is the human-readable source of truth; keep
 // the two in step. Numbers here are tuned by tests/balance.mjs.
 
-export const SIZE = 51;
-export const CENTER = 25; // tower centre tile (x and y)
+export const SIZE = 73;
+export const CENTER = 36; // tower centre tile (x and y)
 
 // Tile types
 export const T = Object.freeze({
@@ -24,11 +24,11 @@ export const SOFTENED = new Set([SURF.GRAVEL, SURF.PUDDLE]);
 // The five rings, from the tower outward. The real Gaze is one beam through
 // all of them that narrows ring by ring ([owner] 90/80/70/60/45 degrees).
 export const RINGS = Object.freeze([
-  { id: 'A', name: 'Cell block', r0: 3, r1: 10.5, width: 90 },
-  { id: 'B', name: 'Workshops', r0: 10.5, r1: 14.5, width: 80 },
-  { id: 'C', name: 'Inner yard', r0: 14.5, r1: 18.5, width: 70 },
-  { id: 'D', name: 'Guard corridor', r0: 18.5, r1: 21.5, width: 60 },
-  { id: 'E', name: 'Outer yard', r0: 21.5, r1: 25.6, width: 45 },
+  { id: 'A', name: 'Cell block', r0: 3.5, r1: 13, width: 90 },
+  { id: 'B', name: 'Workshops', r0: 13, r1: 19, width: 80 },
+  { id: 'C', name: 'Inner yard', r0: 19, r1: 25, width: 70 },
+  { id: 'D', name: 'Guard corridor', r0: 25, r1: 29.5, width: 60 },
+  { id: 'E', name: 'Outer yard', r0: 29.5, r1: 36.2, width: 45 },
 ]);
 export const RING_NAMES = RINGS.map((r) => r.id);
 export const RING_LABELS = RINGS.map((r) => r.name);
@@ -36,7 +36,7 @@ export const OCTANTS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
 // Region radii used by the map generator (tile-centre distance from the tower).
 export const R = Object.freeze({
-  TOWER: 3, ATRIUM: 6.5, CELLS: 10.5, WORKSHOPS: 14.5, INNER_YARD: 18.5, GUARD: 21.5, OUTER_YARD: 24.8,
+  TOWER: 3.5, ATRIUM: 8, CELLS: 13, WORKSHOPS: 19, INNER_YARD: 25, GUARD: 29.5, OUTER_YARD: 35.3,
 });
 
 // Floor zones. Open zones are where a Gaze hit sends a prisoner straight back to their cell.
@@ -48,7 +48,7 @@ export const OPEN_ZONES = new Set([ZONE.ATRIUM, ZONE.COURTYARD, ZONE.INNER_YARD,
 export const TOWER_H = 14;
 
 export const RULES = Object.freeze({
-  DAWN: 24,              // rounds; the game ends after the Watcher phase of this round
+  DAWN: 28,              // rounds; the game ends after the Watcher phase of this round
   GRACE_ROUNDS: 1,       // no Spotted results in these rounds
   BASE_MP: 4,
   RUN_BONUS: 2,
