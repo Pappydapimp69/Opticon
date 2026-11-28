@@ -8,6 +8,7 @@ import {
   NT, mapInfo, visibilityGrid, enterCost, forwardSearch, normalize, uniformOver, reachMask, xy, angDiff,
   fieldDijkstra, isOpenExit,
 } from './belief.js';
+import { sectorOf } from '../core/geometry.js';
 
 export const WATCHER_DIFFICULTY = {
   //        eps: clue floor (lower = sharper); noise: EV jitter; mp: extra diffusion budget over BASE_MP (blurrier);
@@ -192,6 +193,7 @@ function outOfCell(mi, view, b, home) {
 }
 
 /** Before the hunt a real Gaze is a bed check: it pays when it lights an empty cell or a prisoner outside one. */
+const sectorOfTile = (i) => { const [x, y] = xy(i); return sectorOf(x, y); };
 function bedCheckEV(mi, view, vis, beliefs, c) {
   const beam = mi.wedge[c];
   let ev = 0;
@@ -202,7 +204,13 @@ function bedCheckEV(mi, view, vis, beliefs, c) {
     const tiles = mi.beam[c];
     for (let k = 0; k < tiles.length; k++) { const t = tiles[k]; if (vis[t] && !own.has(t) && b[t] > 0) seen += b[t]; }
     const checksBed = p.home >= 0 && beam[p.home] && vis[p.home];
-    ev += BED_V * (checksBed ? Math.max(1 - inCell, seen) : seen);
+    // The tower cannot see a lock picked in the dark, so a cell's belief cannot leak on its own.
+    // Prior: the longer the night, the likelier a bed is empty; a vent scrape or lock click from
+    // that prisoner (or that cell's sector) makes it very likely.
+    const homeSector = p.home >= 0 ? sectorOfTile(p.home) : -1;
+    const heard = (view.clues || []).some((c) => c.round >= view.round - 1 && (c.pid === p.id && (c.kind === 'vent' || c.kind === 'pick' || c.kind === 'smash') || c.sector === homeSector));
+    const gone = Math.max(1 - inCell, 1 - Math.pow(0.72, view.round), heard ? 0.85 : 0);
+    ev += BED_V * (checksBed ? Math.max(gone, seen) : seen);
   }
   return ev;
 }

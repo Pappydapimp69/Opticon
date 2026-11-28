@@ -519,7 +519,7 @@ export function prisonerDecide(view, pid, mem, opts = {}) {
       options.push({ gait: 'walk', mp: walkMp, sprint: false });
       options.push({ gait: 'sneak', mp: walkMp, sprint: false, pen: 0.3 });
       options.push({ gait: 'run', mp: walkMp + RULES.RUN_BONUS, sprint: false, pen: 0.5 });
-      if (me.archetype === 'runner' && me.skill.charges >= 1) options.push({ gait: 'walk', mp: walkMp + RULES.SPRINT_BONUS, sprint: true, pen: 2.5 });
+      if (me.archetype === 'runner' && me.skill.charges >= 1) options.push({ gait: 'walk', mp: walkMp + RULES.SPRINT_BONUS, sprint: true, pen: 1.2 });
     }
     let bestO = null;
     for (const o of options) {
@@ -533,7 +533,8 @@ export function prisonerDecide(view, pid, mem, opts = {}) {
       const exposed = tm.vis[here] && !covered(ctx, me, pm, here, true);
       const hold = (Number.isFinite(ctx.phi[here]) ? ctx.phi[here] : 300) + 0.3;
       const danger = tm.pGaze[here] * hitCost(ctx, me, here);
-      if (exposed && (me.hunted > 0 || danger > 1.2) && hold < bestO.s - 0.5) { pm.turn.hold = true; return { type: 'skill', pid }; }
+      // stillness is a hiding place: worth a little lost progress when the eye is likely to land here
+      if (exposed && (me.hunted > 0 || danger > 0.8) && hold < bestO.s + Math.min(2, danger)) { pm.turn.hold = true; return { type: 'skill', pid }; }
     }
     // Steady when Dread is high and I am hidden
     const hidden = !tm.vis[here] || mi.type[here] === T.BUNK;

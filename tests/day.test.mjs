@@ -194,3 +194,22 @@ test('replay: the same seed and the same day inputs give the same end-of-day sta
   };
   assert.equal(run(), run());
 });
+
+test('the Watcher does not see a lock picked in the dark until its beam falls on that cell', () => {
+  const g = createGame({ seed: 4, startAt: 'night', prisoners: [{ archetype: 'ghost' }] });
+  const p = g.s.prisoners[0];
+  const cell = g.map.cells.find((c) => c.bunk === p.home);
+  p.items = ['lockpick'];
+  const nearDoor = neighbours4(cell.door).find((j) => cell.interior.includes(j));
+  p.tile = nearDoor;
+  assert.equal(act(g, { type: 'pick', dir: dirTo(nearDoor, cell.door) }).ok, true);
+  assert.equal(g.s.doors[cell.door].locked, false, 'unlocked in truth');
+  assert.equal(viewFor(g, 'watcher').doors[cell.door].locked, true, 'still looks locked to the tower');
+  assert.equal(viewFor(g, 'prisoners').doors[cell.door].locked, false, 'prisoners know');
+  act(g, { type: 'end' });
+  const [bx, by] = xy(p.home);
+  g.s.watcher.heading = Math.round(((Math.atan2(bx - 42, -(by - 42)) * 180) / Math.PI + 360) % 360 / 45) % 8;
+  act(g, { type: 'commit' });
+  act(g, { type: 'skill', id: 'gaze', params: {} });
+  assert.equal(viewFor(g, 'watcher').doors[cell.door].locked, false, 'the beam shows it');
+});

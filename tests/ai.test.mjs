@@ -37,6 +37,9 @@ function getBatch() {
       }
     }
   }
+  // one all-Ghost team, so Hold Still (used only when the eye is likely to land on you) is exercised
+  const ghosts = createGame({ seed: 1, prisoners: [0, 1, 2].map(() => ({ archetype: 'ghost', ai: true })), watcher: { ai: true } });
+  batch.push({ n: 3, seed: 1, difficulty: 'medium', g: ghosts, r: playToEnd(ghosts, { difficulty: 'medium', budget: BUDGET }) });
   return batch;
 }
 

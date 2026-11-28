@@ -12,9 +12,11 @@ import { makeRng, next, hash } from '../core/rng.js';
 import { NT, mapInfo, dirTo, visibilityGrid } from './belief.js';
 
 export const DAY_DIFFICULTY = {
-  easy: { stash: 0.15, wander: 0.25 },
-  medium: { stash: 0.4, wander: 0.08 },
-  hard: { stash: 0.6, wander: 0 },
+  // stash: chance to stash a third find; top: chance to stash before sunset when I
+  // carry the most (the Watcher's one Shakedown goes to the biggest carrier)
+  easy: { stash: 0.15, top: 0.2, wander: 0.25 },
+  medium: { stash: 0.4, top: 0.6, wander: 0.08 },
+  hard: { stash: 0.6, top: 0.9, wander: 0 },
 };
 
 /** Day passability: floor, bunks and open cell doors only (everything else is bolted by day). */
@@ -75,7 +77,7 @@ function stashSpots(view, mi, mem) {
 export function dayPrisonersDecide(view, pids, mem, opts = {}) {
   const P = DAY_DIFFICULTY[opts.difficulty] ?? DAY_DIFFICULTY.medium;
   const mi = mapInfo(view.map);
-  mem.day ??= { claims: {}, stash: {}, stashing: {} };
+  mem.day ??= { claims: {}, stash: {}, stashing: {}, hidden: [] };
   const D = mem.day;
   const out = [];
   if (view.stage !== 'day' && view.stage !== 'headcount') return out;
@@ -98,7 +100,7 @@ export function dayPrisonersDecide(view, pids, mem, opts = {}) {
         continue;
       }
       if (view.tick < me.nextStep) continue;
-      stepToward(view, mi, pos, pid, here, me.home, out);
+      stepToward(view, mi, pos, pid, here, me.home, out, D.hidden);
       continue;
     }
     // ---- day: stash an extra parcel where the tower will not see it at lights out
@@ -108,22 +110,31 @@ export function dayPrisonersDecide(view, pids, mem, opts = {}) {
     if (target !== undefined) {
       if (here === target) {
         delete D.stashing[pid];
-        if (!parcelAt.has(here) && carry > 0) { out.push({ type: 'drop', pid }); parcelAt.set(here, -1); D.stash[pid] = false; }
+        if (!parcelAt.has(here) && carry > 0) {
+          out.push({ type: 'drop', pid }); parcelAt.set(here, -1); D.hidden.push(here); // ours: leave it for the night
+          D.stash[pid] = !!D.top?.[pid] && carry - 1 > 0; // the expected Shakedown target hides everything
+        }
         continue;
       }
       if (parcelAt.has(target)) delete D.stashing[pid];
-      else { if (view.tick >= me.nextStep) stepToward(view, mi, pos, pid, here, target, out); continue; }
+      else { if (view.tick >= me.nextStep) stepToward(view, mi, pos, pid, here, target, out, D.hidden); continue; }
     }
-    if (carry >= RULES.MAX_ITEMS && D.stash[pid]) {
+    // late in the day the biggest carrier expects the Shakedown: hide one parcel first
+    if (D.top?.[pid] === undefined && view.tick >= view.dayTicks - 160 && carry > 0 &&
+        free.every((q) => q.id === pid || q.parcels < carry)) {
+      (D.top ??= {})[pid] = next(makeRng(hash(`${opts.seed ?? view.seed}:daytop:${pid}`))) < P.top;
+      if (D.top[pid]) D.stash[pid] = true;
+    }
+    if ((carry >= RULES.MAX_ITEMS || (D.top?.[pid] && carry > 0)) && D.stash[pid]) {
       const spots = stashSpots(view, mi, D).filter((t) => !parcelAt.has(t) && !Object.values(D.stashing).includes(t));
       const r = bfs(view, mi, here, new Set());
       let best = -1, bd = Infinity;
       for (const t of spots) if (r.dist[t] >= 0 && r.dist[t] < bd) { bd = r.dist[t]; best = t; }
-      if (best >= 0) { D.stashing[pid] = best; if (view.tick >= me.nextStep) stepToward(view, mi, pos, pid, here, best, out); continue; }
+      if (best >= 0) { D.stashing[pid] = best; if (view.tick >= me.nextStep) stepToward(view, mi, pos, pid, here, best, out, D.hidden); continue; }
     }
     if (view.tick < me.nextStep) continue;
-    if (carry >= RULES.MAX_ITEMS) { // full: wait near home
-      if (!home.has(here)) stepToward(view, mi, pos, pid, here, me.home, out);
+    if (carry >= RULES.MAX_ITEMS || D.top?.[pid]) { // full, or my finds are hidden: wait near home
+      if (!home.has(here)) stepToward(view, mi, pos, pid, here, me.home, out, D.hidden);
       continue;
     }
     // nearest parcel no teammate has claimed
@@ -134,7 +145,7 @@ export function dayPrisonersDecide(view, pids, mem, opts = {}) {
       const r = bfs(view, mi, here, new Set());
       let best = null, bd = Infinity;
       for (const pc of view.parcels) {
-        if (taken.has(pc.id) || r.dist[pc.tile] < 0) continue;
+        if (taken.has(pc.id) || r.dist[pc.tile] < 0 || D.hidden.includes(pc.tile)) continue;
         const d = r.dist[pc.tile] + next(rng) * P.wander * 10;
         if (d < bd) { bd = d; best = pc; }
       }
@@ -142,21 +153,23 @@ export function dayPrisonersDecide(view, pids, mem, opts = {}) {
       if (best) { D.claims[best.id] = pid; claimed = best.id; } else claimed = undefined;
     }
     const pc = view.parcels.find((x) => x.id === +claimed);
-    if (pc) stepToward(view, mi, pos, pid, here, pc.tile, out);
-    else if (!home.has(here)) stepToward(view, mi, pos, pid, here, me.home, out);
+    if (pc) stepToward(view, mi, pos, pid, here, pc.tile, out, D.hidden);
+    else if (!home.has(here)) stepToward(view, mi, pos, pid, here, me.home, out, D.hidden);
   }
   return out;
 }
 
-function stepToward(view, mi, pos, pid, here, goal, out) {
+function stepToward(view, mi, pos, pid, here, goal, out, avoid = []) {
   if (here === goal) return;
-  const blocked = new Set();
+  const blocked = new Set(avoid.filter((t) => t !== goal && view.parcels.some((pc) => pc.tile === t))); // walk round our stashes
+  const soft = new Set(blocked);
   for (const [id, t] of pos) if (id !== pid) blocked.add(t);
   let r = bfs(view, mi, here, blocked);
   let nx = firstStep(r.prev, here, goal);
   if (nx < 0) { // a teammate is in the way: plan through them, but never step onto one
-    r = bfs(view, mi, here, new Set());
+    r = bfs(view, mi, here, soft);
     nx = firstStep(r.prev, here, goal);
+    if (nx < 0) { r = bfs(view, mi, here, new Set()); nx = firstStep(r.prev, here, goal); } // through a stash if we must
     if (nx < 0 || blocked.has(nx)) return;
   }
   out.push({ type: 'step', pid, dir: dirTo(mi, here, nx) });

@@ -57,7 +57,7 @@ export function createGame(opts) {
     // day and night
     stage: 'day', tick: 0, headcountEnd: 0, hunt: false, huntRound: 0,
     dayRng: makeRng(seed ^ 0xda7d), parcels: [], shakedownUsed: false, shakedown: null,
-    confiscated: [], stashes: [], bedChecks: [],
+    confiscated: [], stashes: [], bedChecks: [], doorSeen: {},
   };
   const game = { map, s };
   if (opts.startAt === 'night') { beginNight(game); return game; }
@@ -139,6 +139,10 @@ function lightsOut(game) {
 function beginNight(game) {
   const { s, map } = game;
   for (const c of map.cells) if (!c.solitary && c.door >= 0) { s.doors[c.door].locked = true; s.doors[c.door].open = false; }
+  // [inferred] The Watcher only knows a cell door or vent as it looked the last time its beam fell on it:
+  // a lock picked in the dark is not "noticed" until a Gaze shows it (owner: the hunt starts once it notices).
+  s.doorSeen = {};
+  for (const c of map.cells) for (const i of [c.door, c.vent]) if (i >= 0 && s.doors[i]) s.doorSeen[i] = { locked: s.doors[i].locked, open: s.doors[i].open };
   for (const p of s.prisoners) {
     for (const kind of p.parcels) {
       if (p.items.length < RULES.MAX_ITEMS) p.items.push(kind);
@@ -788,6 +792,7 @@ function resolveWatcherSkill(game, id, params, region) {
       const cast = { id: s.nextId++, round: s.round, centerDeg: ((center % 360) + 360) % 360, real, touched: [], spotted: [], caught: [], sentBack: [] };
       s.casts.push(cast);
       touchCast(game, cast, region);
+      if (real) { const set = new Set(region); for (const k of Object.keys(s.doorSeen)) if (set.has(+k)) s.doorSeen[k] = { locked: s.doors[k].locked, open: s.doors[k].open }; }
       if (real && !s.hunt) return { castId: cast.id, ...bedCheck(game, cast, region), spotted: 0, caught: 0, sentBack: 0 };
       if (real && s.round > RULES.GRACE_ROUNDS) {
         const set = new Set(region);

@@ -37,6 +37,8 @@ export function viewFor(game, role) {
     const w = s.watcher;
     return {
       role, ...common(game), map: publicMap(map),
+      // cell doors and vents as last seen in the beam, not as they are now
+      doors: Object.fromEntries(Object.entries(structuredClone(s.doors)).map(([k, d]) => [k, s.doorSeen?.[k] ? { ...d, ...s.doorSeen[k] } : d])),
       watcher: {
         heading: w.heading, pending: w.pending, committed: w.committed, used: w.used,
         skills: Object.fromEntries(WATCHER_SKILL_ORDER.map((id) => [id, {

@@ -316,3 +316,4 @@ About sealing exits: the premise was true (16 of 20 N=6 games shared an exit), b
 - **Vents**: forcing one takes 2 turns, with a clue each turn.
 - **Cell locks**: picking one takes 1 turn.
 - **Map**: 85×85. Ring A runs to radius 19, with the common yard to 14 and a roofed canteen and showers. Rings B–E keep their sizes.
+- **[inferred]** The Watcher only knows a cell door or vent as it looked the last time its real beam covered it (`s.doorSeen`). A lock picked in the dark is not "noticed" until a Gaze shows it, which keeps the owner's rule that the hunt starts once the Watcher notices. Before this, the hunt started by round 2–4 from leaked door state.
