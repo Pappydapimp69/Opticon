@@ -211,3 +211,31 @@ The target is 45–55%.
 | `huntedTracked` | A Hunted prisoner's every step is an exact clue | N=1 rises to 47% (57% with all three); N≥3 does not move |
 
 None of these fixes N≥3. That needs a decision about scaling the Watcher with the number of prisoners, which is pending with the owner.
+
+## Rings redesign (owner decisions, round 2): supersedes the board and capture sections above where they conflict
+- **[owner]** The prison is five concentric rings to escape, one after another. Prisoners start in the innermost ring and must get through every ring wall.
+  1. Cell block: atrium and cells.
+  2. Workshops and laundry.
+  3. Inner yard: open.
+  4. Guard corridor: roofed, with locked bulkheads.
+  5. Outer yard: up to the perimeter wall and its exits.
+- **[owner]** The real Gaze is one tapered beam along the heading, through all rings at once. It narrows outward:
+
+  | Ring | Beam width |
+  |---|---|
+  | 1 | 90° |
+  | 2 | 80° |
+  | 3 | 70° |
+  | 4 | 60° |
+  | 5 | 45° |
+
+  There is no depth choice any more. A Feint is the same tapered shape, cast 45° to one side.
+- **[owner]** A real Gaze hit (outside an Alarm) is never an instant capture.
+  - **In an open area** (the atrium or a yard): the prisoner is sent back to their own cell. They keep their items and stay in the game.
+  - **Anywhere else visible** (cells, workshops, passages): the prisoner is Spotted and Hunted. A second hit while Hunted sends them back to their cell.
+- **[owner]** Every hit gives the prisoner a hard gut check: a flash, a screen shake, a stinger, the heartbeat, and a vibration where the device allows it.
+- **[owner]** **Alarm** is a new Watcher skill.
+  - Sirens are announced to everyone, and it lasts 2 rounds.
+  - It has a long recharge and holds at most 1 charge.
+  - While it sounds, every real Gaze hit on an uncovered prisoner is a capture to Solitary. Teammates can still rescue from Solitary.
+- **[inferred]** The map is about 51×51. Sectors are 5 rings × 8 octants (A–E). Dawn is retuned for the larger map by the balance harness.

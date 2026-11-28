@@ -1,8 +1,8 @@
 // Game constants. docs/DESIGN.md is the human-readable source of truth; keep
 // the two in step. Numbers here are tuned by tests/balance.mjs.
 
-export const SIZE = 33;
-export const CENTER = 16; // tower centre tile (x and y)
+export const SIZE = 51;
+export const CENTER = 25; // tower centre tile (x and y)
 
 // Tile types
 export const T = Object.freeze({
@@ -21,29 +21,34 @@ export const LOUD_EVEN_SNEAKING = new Set([SURF.GRATE, SURF.GLASS]);
 /** Surfaces silenced by soft soles. */
 export const SOFTENED = new Set([SURF.GRAVEL, SURF.PUDDLE]);
 
-// Ring radii (tile-centre distance from tower centre)
-export const R = Object.freeze({
-  TOWER: 2.5, ATRIUM: 6, CELLS: 9.5, CORRIDOR: 12.5, YARD: 15.5, PERIM: 16.6,
-});
-export const RING_NAMES = ['A', 'B', 'C', 'D']; // atrium, cells, corridor, yard
-export const RING_LABELS = ['Atrium', 'Cell ring', 'Corridor', 'Yard'];
+// The five rings, from the tower outward. The real Gaze is one beam through
+// all of them that narrows ring by ring ([owner] 90/80/70/60/45 degrees).
+export const RINGS = Object.freeze([
+  { id: 'A', name: 'Cell block', r0: 3, r1: 10.5, width: 90 },
+  { id: 'B', name: 'Workshops', r0: 10.5, r1: 14.5, width: 80 },
+  { id: 'C', name: 'Inner yard', r0: 14.5, r1: 18.5, width: 70 },
+  { id: 'D', name: 'Guard corridor', r0: 18.5, r1: 21.5, width: 60 },
+  { id: 'E', name: 'Outer yard', r0: 21.5, r1: 25.6, width: 45 },
+]);
+export const RING_NAMES = RINGS.map((r) => r.id);
+export const RING_LABELS = RINGS.map((r) => r.name);
 export const OCTANTS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+
+// Region radii used by the map generator (tile-centre distance from the tower).
+export const R = Object.freeze({
+  TOWER: 3, ATRIUM: 6.5, CELLS: 10.5, WORKSHOPS: 14.5, INNER_YARD: 18.5, GUARD: 21.5, OUTER_YARD: 24.8,
+});
+
+// Floor zones. Open zones are where a Gaze hit sends a prisoner straight back to their cell.
+export const ZONE = Object.freeze({ ATRIUM: 0, CELL: 1, SPOKE: 2, WORKSHOP: 3, COURTYARD: 4, INNER_YARD: 5, GUARD: 6, OUTER_YARD: 7, WALL: 9 });
+export const OPEN_ZONES = new Set([ZONE.ATRIUM, ZONE.COURTYARD, ZONE.INNER_YARD, ZONE.OUTER_YARD]);
 
 // Elevation model for the gaze: the tower is tall, so a blocker casts a
 // "gaze shadow" behind it of length h * d / (TOWER_H - h).
-export const TOWER_H = 10;
-export const HEIGHT = { [T.WALL]: 2, [T.DOOR]: 2, [T.CRATE]: 1, [T.VENT]: 2, [T.WINDOW]: 2,
-  [T.GATE]: 2, [T.SOLDOOR]: 2, [T.CHUTE]: 2 };
-
-// Gaze depth bands (by radius)
-export const BANDS = [
-  { id: 'near', label: 'Near', r0: 2.5, r1: 7.5 },
-  { id: 'mid', label: 'Mid', r0: 7.5, r1: 12.5 },
-  { id: 'far', label: 'Far', r0: 12.5, r1: 17 },
-];
+export const TOWER_H = 14;
 
 export const RULES = Object.freeze({
-  DAWN: 20,              // rounds; the game ends after the Watcher phase of this round
+  DAWN: 24,              // rounds; the game ends after the Watcher phase of this round
   GRACE_ROUNDS: 1,       // no Spotted results in these rounds
   BASE_MP: 4,
   RUN_BONUS: 2,
@@ -56,7 +61,8 @@ export const RULES = Object.freeze({
   PICK_TURNS: 2,
   PRY_TURNS: 2,
   DECOY_RANGE: 5,
-  EFFECT_ROUNDS: 2,      // Lockdown / Floodlight duration
+  EFFECT_ROUNDS: 2,      // Lockdown / Floodlight / Alarm duration
+  SENT_BACK_DREAD: 2,    // Dread added when the eye sends you back to your cell
   SEE_TEAMMATE: 6,       // tiles within which a teammate's capture raises Dread
   ACC_SHARP: 2, ACC_NEAR: 5,
   ACC_MULT: { sharp: 0.5, near: 1, wild: 1.5 },

@@ -39,15 +39,15 @@ export function viewFor(game, role) {
       },
       prisoners: s.prisoners.map((p) => ({
         id: p.id, name: p.name, archetype: p.archetype, status: p.status, hunted: p.hunted,
-        tile: p.status === 'solitary' ? p.tile : null, exitVia: p.exitVia,
+        tile: p.status === 'solitary' ? p.tile : null, exitVia: p.exitVia, home: p.home, // the warden knows every prisoner's cell
       })),
       clues: s.clues.map((c) => ({
         id: c.id, round: c.round, pid: c.pid, kind: c.kind, surface: c.surface, sector: c.sector,
         exact: c.exact, tile: c.exact ? c.tile : null,
       })),
       sightings: s.sightings.map((x) => ({ ...x })),
-      casts: s.casts.map((c) => ({ id: c.id, round: c.round, centerDeg: c.centerDeg, band: c.band, real: c.real,
-        spotted: [...c.spotted], caught: [...c.caught] })),
+      casts: s.casts.map((c) => ({ id: c.id, round: c.round, centerDeg: c.centerDeg, real: c.real,
+        spotted: [...c.spotted], caught: [...c.caught], sentBack: [...(c.sentBack || [])] })),
       effects: s.effects.map((e) => ({ ...e })),
       log: s.log.filter((l) => l.vis !== 'prisoners').map((l) => ({ ...l })),
     };
@@ -66,9 +66,9 @@ export function viewFor(game, role) {
     floorItems: s.floorItems.map((it) => ({ ...it })),
     casts: s.casts.map((c) => {
       const mirror = s.mirrors.find((m) => m.castId === c.id);
-      const known = c.spotted.length || c.caught.length ? true : mirror ? mirror.real : null;
-      return { id: c.id, round: c.round, centerDeg: c.centerDeg, band: c.band, touched: [...c.touched],
-        spotted: [...c.spotted], caught: [...c.caught], knownReal: known };
+      const known = c.spotted.length || c.caught.length || c.sentBack?.length ? true : mirror ? mirror.real : null;
+      return { id: c.id, round: c.round, centerDeg: c.centerDeg, touched: [...c.touched],
+        spotted: [...c.spotted], caught: [...c.caught], sentBack: [...(c.sentBack || [])], knownReal: known };
     }),
     noises: s.clues.filter((c) => c.round >= s.round - 1).map((c) => ({ round: c.round, pid: c.pid, kind: c.kind, tile: c.tile, decoy: c.decoy })),
     sightings: s.sightings.map((x) => ({ ...x })),

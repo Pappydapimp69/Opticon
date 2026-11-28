@@ -1,5 +1,5 @@
 // Polar geometry around the tower, gaze wedges, and line of sight.
-import { SIZE, CENTER, R, TOWER_H, BANDS, OCTANTS, RING_NAMES } from './constants.js';
+import { SIZE, CENTER, R, TOWER_H, RINGS, OCTANTS, RING_NAMES } from './constants.js';
 
 export const idx = (x, y) => y * SIZE + x;
 export const xy = (i) => [i % SIZE, Math.floor(i / SIZE)];
@@ -21,38 +21,39 @@ export function angDiff(a, b) {
 
 export const octantOf = (x, y) => Math.round(angleOf(x, y) / 45) % 8;
 
-/** Ring index 0..3 (atrium, cells, corridor, yard); 4 = perimeter or beyond. */
+/** Ring index 0..4 (A cell block .. E outer yard); 5 = perimeter wall or beyond. */
 export function ringOf(x, y) {
   const r = radiusOf(x, y);
-  if (r < R.ATRIUM) return 0;
-  if (r < R.CELLS + 0.5) return 1;
-  if (r < R.CORRIDOR + 0.5) return 2;
-  if (r < R.YARD) return 3;
-  return 4;
+  for (let k = 0; k < RINGS.length; k++) if (r < RINGS[k].r1) return k;
+  return RINGS.length;
 }
 
 export function sectorOf(x, y) {
-  const ring = Math.min(3, ringOf(x, y));
+  const ring = Math.min(RINGS.length - 1, ringOf(x, y));
   return ring * 8 + octantOf(x, y);
 }
+export const SECTOR_COUNT = RINGS.length * 8;
 export function sectorLabel(sector) {
   const ring = Math.floor(sector / 8), oct = sector % 8;
   return `${RING_NAMES[ring]}-${OCTANTS[oct]}`;
 }
 
-/** Heading h in 0..7 (0 = N, clockwise). Wedge is 90 degrees centred on it. */
+/** Heading h in 0..7 (0 = N, clockwise). */
 export const headingAngle = (h) => (((h % 8) + 8) % 8) * 45;
-export function inWedge(x, y, h, halfWidth = 45) {
-  if (x === CENTER && y === CENTER) return false;
-  return angDiff(angleOf(x, y), headingAngle(h)) <= halfWidth + 1e-9;
+/** Half-width in degrees of the beam in ring k (90, 80, 70, 60, 45 degrees wide). */
+export const beamHalf = (ring) => (RINGS[Math.min(ring, RINGS.length - 1)].width / 2);
+/**
+ * The tapered beam: centred on `centerDeg`, it reaches every ring at once and
+ * narrows outward. Used for the real Gaze, the Feint, and the passive view.
+ */
+export function inBeam(x, y, centerDeg) {
+  if (radiusOf(x, y) < R.TOWER) return false;
+  const ring = ringOf(x, y);
+  if (ring >= RINGS.length) return false;
+  return angDiff(angleOf(x, y), centerDeg) <= beamHalf(ring) + 1e-9;
 }
-/** A cast covers a wedge (centre angle in degrees) and a depth band. */
-export function inCast(x, y, centerDeg, bandIdx) {
-  const r = radiusOf(x, y);
-  const b = BANDS[bandIdx];
-  if (r < b.r0 || r >= b.r1) return false;
-  return angDiff(angleOf(x, y), centerDeg) <= 45 + 1e-9;
-}
+/** The Watcher's passive view for exact clues: the beam along the committed heading. */
+export const inWedge = (x, y, h) => inBeam(x, y, headingAngle(h));
 
 /**
  * Precomputes, for every tile, the ordered list of tiles a ray from the tower

@@ -3,10 +3,10 @@ import { RULES } from './constants.js';
 import { hash } from './rng.js';
 
 export const WATCHER_SKILLS = Object.freeze({
-  gaze: { name: 'Gaze', C: 2, start: 1, target: 'band',
-    desc: 'Cast your real gaze across your 90° wedge at a depth band. Spots uncovered prisoners; a Hunted prisoner hit again is caught.' },
+  gaze: { name: 'Gaze', C: 2, start: 1, target: 'beam',
+    desc: 'Your real gaze: one beam through every ring, 90° wide at the cells narrowing to 45° at the outer yard. Uncovered prisoners in the open are sent back to their cells; elsewhere they are Spotted, and a second hit sends them back.' },
   feint: { name: 'Feint', C: 1, start: 1, target: 'feint',
-    desc: 'A bluff cast 45° to one side of your heading. It looks exactly like a Gaze to prisoners and raises their Dread, but you see nothing.' },
+    desc: 'A bluff beam 45° to one side of your heading. It looks exactly like a Gaze to prisoners and raises their Dread, but you see nothing.' },
   voice: { name: 'Voice', C: 3, start: 0, target: 'sector',
     desc: 'Announce over the PA: "I see you in ___". Prisoners in that sector gain 2 Dread. You do not learn if it was true.' },
   echo: { name: 'Echo', C: 4, start: 0, target: 'octant',
@@ -15,8 +15,10 @@ export const WATCHER_SKILLS = Object.freeze({
     desc: 'Seal every door in one octant for 2 rounds. The clang is heard by everyone.' },
   floodlight: { name: 'Floodlight', C: 4, start: 0, target: 'sector',
     desc: 'Light one sector for 2 rounds. Wall and crate shadows there no longer hide anyone from your Gaze.' },
+  alarm: { name: 'Alarm', C: 8, start: 0, max: 1, target: 'none',
+    desc: 'Sirens for the next 2 rounds: everyone hears them, and every real Gaze hit becomes a capture to Solitary. Holds only one charge.' },
 });
-export const WATCHER_SKILL_ORDER = ['gaze', 'feint', 'voice', 'echo', 'lockdown', 'floodlight'];
+export const WATCHER_SKILL_ORDER = ['gaze', 'feint', 'voice', 'echo', 'lockdown', 'floodlight', 'alarm'];
 
 export const PRISONER_SKILLS = Object.freeze({
   holdstill: { name: 'Hold Still', C: 3, desc: 'If you do not move this turn, casts treat you as covered until your next turn.' },
@@ -27,14 +29,15 @@ export const PRISONER_SKILLS = Object.freeze({
   shoulder: { name: 'Shoulder', C: 4, desc: 'Break an adjacent locked door or window with brute force. Loud.' },
 });
 
-export function newCharge(C, start = 1) {
-  const charges = Math.min(RULES.MAX_CHARGES, start);
-  return { C, charges, timer: 0, need: C * RULES.CHARGE_GROWTH ** charges, lastUse: null };
+export function newCharge(C, start = 1, max = RULES.MAX_CHARGES) {
+  const charges = Math.min(max, start);
+  return { C, max, charges, timer: 0, need: C * RULES.CHARGE_GROWTH ** charges, lastUse: null };
 }
+const maxOf = (c) => c.max ?? RULES.MAX_CHARGES;
 
 /** Advance one tick (one round for the Watcher, one own turn for a prisoner). */
 export function tickCharge(c) {
-  if (c.charges >= RULES.MAX_CHARGES) { c.timer = 0; return; }
+  if (c.charges >= maxOf(c)) { c.timer = 0; return; }
   c.timer += 1;
   if (c.timer >= c.need) {
     c.charges += 1;
@@ -67,7 +70,7 @@ export function gradeAccuracy(dist) {
  * estimate (true remaining +/- 1, deterministic per use).
  */
 export function chargeDisplay(c, round, skillId, seed) {
-  const full = c.charges >= RULES.MAX_CHARGES;
+  const full = c.charges >= maxOf(c);
   const remaining = c.need - c.timer;
   if (full) return { charges: c.charges, eta: null, label: 'full' };
   if (c.lastUse && c.lastUse.round === round) return { charges: c.charges, eta: null, label: 'recharging' };

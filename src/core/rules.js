@@ -2,10 +2,10 @@
 // A game is { map, s } where `map` is static and `s` is the mutable state.
 // Only `s` is snapshotted for undo and replay.
 import {
-  T, SURF, RULES, VARIANTS, BANDS, NOISY, LOUD_EVEN_SNEAKING, SOFTENED, ITEMS, ARCHETYPES, DIRS,
+  T, SURF, RULES, VARIANTS, ZONE, OPEN_ZONES, NOISY, LOUD_EVEN_SNEAKING, SOFTENED, ITEMS, ARCHETYPES, DIRS,
 } from './constants.js';
 import {
-  idx, xy, inBounds, inWedge, inCast, headingAngle, visibleFromTower, sectorOf, octantOf,
+  idx, xy, inBounds, inWedge, inBeam, SECTOR_COUNT, headingAngle, visibleFromTower, sectorOf, octantOf,
   euclid, manhattan, angleOf,
 } from './geometry.js';
 import { generateMap, neighbours4 } from './mapgen.js';
@@ -38,13 +38,13 @@ export function createGame(opts) {
     watcher: {
       heading: int(rng, 0, 7), pending: null, committed: false, used: false,
       ai: !!opts.watcher?.ai, difficulty: opts.watcher?.difficulty ?? 'medium',
-      skills: Object.fromEntries(WATCHER_SKILL_ORDER.map((id) => [id, newCharge(WATCHER_SKILLS[id].C, WATCHER_SKILLS[id].start)])),
+      skills: Object.fromEntries(WATCHER_SKILL_ORDER.map((id) => [id, newCharge(WATCHER_SKILLS[id].C, WATCHER_SKILLS[id].start, WATCHER_SKILLS[id].max)])),
     },
     prisoners: seats.map((seat, k) => {
       const arch = ARCHETYPES[seat.archetype] ? seat.archetype : 'ghost';
       return {
         id: k, name: PRISONER_NAMES[k], archetype: arch, ai: !!seat.ai, difficulty: seat.difficulty ?? 'medium',
-        tile: spawnCells[k % spawnCells.length].bunk, status: 'free', hunted: 0, dread: 0, panic: false,
+        tile: spawnCells[k % spawnCells.length].bunk, home: spawnCells[k % spawnCells.length].bunk, status: 'free', hunted: 0, dread: 0, panic: false,
         items: [], gait: 'walk', mp: 0, moved: false, movedLastTurn: false, acted: false,
         holdStill: false, holdStillActive: false, pick: null, pry: 0, exitVia: null, lastTouchedCast: null,
         skill: newCharge(PRISONER_SKILLS[ARCHETYPES[arch].skill].C, 1), sprinting: false,
@@ -482,8 +482,8 @@ export function skillRegion(game, id, params) {
   for (let i = 0; i < n; i++) {
     const [x, y] = xy(i);
     let hit = false;
-    if (id === 'gaze') hit = inCast(x, y, headingAngle(s.watcher.heading), params.band);
-    else if (id === 'feint') hit = inCast(x, y, headingAngle(s.watcher.heading) + 45 * params.side, params.band);
+    if (id === 'gaze') hit = inBeam(x, y, headingAngle(s.watcher.heading));
+    else if (id === 'feint') hit = inBeam(x, y, headingAngle(s.watcher.heading) + 45 * params.side);
     else if (id === 'voice' || id === 'floodlight') hit = sectorOf(x, y) === params.sector && game.map.type[i] !== T.TOWER;
     else if (id === 'echo' || id === 'lockdown') hit = octantOf(x, y) === params.octant && game.map.type[i] !== T.TOWER;
     if (hit) out.push(i);
@@ -494,9 +494,9 @@ export function skillRegion(game, id, params) {
 function validateParams(id, p) {
   const def = WATCHER_SKILLS[id];
   switch (def.target) {
-    case 'band': return Number.isInteger(p?.band) && p.band >= 0 && p.band < BANDS.length;
-    case 'feint': return Number.isInteger(p?.band) && p.band >= 0 && p.band < BANDS.length && (p.side === 1 || p.side === -1);
-    case 'sector': return Number.isInteger(p?.sector) && p.sector >= 0 && p.sector < 32;
+    case 'beam': case 'none': return true;
+    case 'feint': return p?.side === 1 || p?.side === -1;
+    case 'sector': return Number.isInteger(p?.sector) && p.sector >= 0 && p.sector < SECTOR_COUNT;
     case 'octant': return Number.isInteger(p?.octant) && p.octant >= 0 && p.octant < 8;
     default: return false;
   }
@@ -547,9 +547,9 @@ export function watcherAction(game, a) {
       if (w.skills[a.id].charges < 1) return fail(`${def.name} is recharging.`);
       if (!validateParams(a.id, a.params)) return fail(`${def.name} needs a target.`);
       const region = skillRegion(game, a.id, a.params);
-      const grade = accuracyFor(game, region);
-      const result = resolveWatcherSkill(game, a.id, a.params, region);
-      spendCharge(w.skills[a.id], RULES.ACC_MULT[grade], s.round, grade);
+      const grade = def.target === 'none' ? null : accuracyFor(game, region);
+      const result = resolveWatcherSkill(game, a.id, a.params || {}, region);
+      spendCharge(w.skills[a.id], grade ? RULES.ACC_MULT[grade] : 1, s.round, grade);
       w.used = true;
       emit(s, { type: 'wskill', id: a.id, params: a.params, grade });
       if (!s.winner) endWatcherPhase(game);
@@ -582,14 +582,18 @@ function resolveWatcherSkill(game, id, params, region) {
     case 'gaze': case 'feint': {
       const real = id === 'gaze';
       const center = headingAngle(w.heading) + (real ? 0 : 45 * params.side);
-      const cast = { id: s.nextId++, round: s.round, centerDeg: ((center % 360) + 360) % 360, band: params.band, real, touched: [], spotted: [], caught: [] };
+      const cast = { id: s.nextId++, round: s.round, centerDeg: ((center % 360) + 360) % 360, real, touched: [], spotted: [], caught: [], sentBack: [] };
       s.casts.push(cast);
       touchCast(game, cast, region);
       if (real && s.round > RULES.GRACE_ROUNDS) {
         const set = new Set(region);
+        const alarm = alarmActive(game);
         for (const p of s.prisoners) {
           if (p.status !== 'free' || !set.has(p.tile) || isCovered(game, p)) continue;
-          if (p.hunted > 0) capture(game, p, cast);
+          // [owner] never an instant capture outside an Alarm: open ground sends you back to your cell,
+          // elsewhere you are Spotted and a second hit while Hunted sends you back.
+          if (alarm) capture(game, p, cast);
+          else if (OPEN_ZONES.has(game.map.zone[p.tile]) || p.hunted > 0) sendBack(game, p, cast);
           else {
             p.hunted = RULES.HUNTED_TURNS; p.spottedRound = s.round;
             cast.spotted.push(p.id);
@@ -599,7 +603,7 @@ function resolveWatcherSkill(game, id, params, region) {
           }
         }
       }
-      return { castId: cast.id, spotted: real ? cast.spotted.length : 0, caught: real ? cast.caught.length : 0 };
+      return { castId: cast.id, spotted: real ? cast.spotted.length : 0, caught: real ? cast.caught.length : 0, sentBack: real ? cast.sentBack.length : 0 };
     }
     case 'voice': {
       s.announcements.push({ round: s.round, sector: params.sector });
@@ -631,8 +635,34 @@ function resolveWatcherSkill(game, id, params, region) {
     case 'floodlight':
       s.effects.push({ kind: 'floodlight', sector: params.sector, from: s.round, until: s.round + RULES.EFFECT_ROUNDS });
       return {};
+    case 'alarm':
+      s.effects.push({ kind: 'alarm', from: s.round + 1, until: s.round + RULES.EFFECT_ROUNDS });
+      log(s, 'SIRENS. The Alarm is raised: every gaze now captures.', 'all');
+      emit(s, { type: 'alarm' });
+      return {};
   }
   return {};
+}
+
+export function alarmActive(game) {
+  const { s } = game;
+  return s.effects.some((e) => e.kind === 'alarm' && e.from <= s.round && e.until >= s.round);
+}
+
+/** The eye found you: back to your own cell, items kept, Hunted cleared. */
+function sendBack(game, p, cast) {
+  const { s, map } = game;
+  const hitAt = p.tile;
+  const cell = map.cells.find((c) => c.bunk === p.home);
+  const taken = new Set(s.prisoners.filter((q) => q !== p && q.status !== 'escaped').map((q) => q.tile));
+  const spots = [p.home, ...(cell ? cell.interior : [])].filter((i) => i >= 0 && !taken.has(i));
+  p.tile = spots[0] ?? p.home;
+  p.hunted = 0; p.pick = null; p.pry = 0; p.movedLastTurn = true;
+  p.dread = Math.min(RULES.DREAD_MAX, p.dread + RULES.SENT_BACK_DREAD);
+  cast.sentBack.push(p.id);
+  s.sightings.push({ round: s.round, pid: p.id, tile: hitAt, kind: 'sentback' });
+  log(s, `${p.name} seen in the open and dragged back to their cell.`, 'all');
+  emit(s, { type: 'sentback', pid: p.id, tile: hitAt, home: p.tile });
 }
 
 function capture(game, p, cast) {

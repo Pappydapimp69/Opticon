@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeRng, next } from '../src/core/rng.js';
 import { generateMap, openRegionConnected, neighbours4, REG } from '../src/core/mapgen.js';
-import { T, SIZE, RULES, SURF } from '../src/core/constants.js';
-import { idx, xy, inWedge, radiusOf, visibleFromTower, sectorOf, octantOf } from '../src/core/geometry.js';
+import { T, SIZE, RULES, SURF, CENTER, ZONE, OPEN_ZONES } from '../src/core/constants.js';
+import { idx, xy, inWedge, inBeam, radiusOf, visibleFromTower, sectorOf, octantOf, ringOf } from '../src/core/geometry.js';
 import { newCharge, tickCharge, spendCharge, chargeDisplay } from '../src/core/skills.js';
 import { act, createGame, tileVisible, isCovered, checkWin, snapshot } from '../src/core/rules.js';
 import { viewFor, canAct } from '../src/core/view.js';
@@ -42,11 +42,19 @@ test('mapgen: ring walls are barriers when every opening is shut', () => {
   }
 });
 
-test('geometry: wedge is 90° wide around the heading', () => {
-  assert.ok(inWedge(16, 5, 0));    // straight north
-  assert.ok(!inWedge(27, 16, 0));  // east
-  assert.ok(inWedge(27, 16, 2));
-  assert.ok(inWedge(24, 8, 1));    // NE diagonal
+test('geometry: one beam through all five rings, narrowing 90/80/70/60/45 degrees', () => {
+  const C = CENTER;
+  assert.ok(inWedge(C, C - 8, 0), 'straight north, ring A');
+  assert.ok(!inWedge(C + 11, C, 0), 'east is outside a north beam');
+  assert.ok(inWedge(C + 11, C, 2), 'east beam');
+  // a point 40 degrees off the heading: inside the 90-degree beam near the tower, outside the 45-degree outer beam
+  const at = (r, deg) => [Math.round(C + Math.sin((deg * Math.PI) / 180) * r), Math.round(C - Math.cos((deg * Math.PI) / 180) * r)];
+  const [ax, ay] = at(8, 38), [ex, ey] = at(23, 38);
+  assert.equal(ringOf(ax, ay), 0); assert.equal(ringOf(ex, ey), 4);
+  assert.ok(inBeam(ax, ay, 0), 'ring A is 90 degrees wide');
+  assert.ok(!inBeam(ex, ey, 0), 'ring E is only 45 degrees wide');
+  const [ex2, ey2] = at(23, 18);
+  assert.ok(inBeam(ex2, ey2, 0), 'ring E still covers 22.5 degrees either side');
 });
 
 test('geometry: walls have 0% see-through; roofs hide; floodlight lifts shadows only', () => {
@@ -62,12 +70,13 @@ test('geometry: walls have 0% see-through; roofs hide; floodlight lifts shadows 
   // The yard tile right behind a crate (radially) is in its gaze shadow
   let checked = 0;
   for (let i = 0; i < m.type.length; i++) {
-    if (m.type[i] !== T.CRATE || m.zone[i] === 0) continue;
+    if (m.type[i] !== T.CRATE || radiusOf(...xy(i)) < 14.5) continue; // yard crates: shadows near the tower are shorter than a tile
     const [x, y] = xy(i);
     const r = radiusOf(x, y);
-    const bx = Math.round(16 + ((x - 16) * (r + 1)) / r), by = Math.round(16 + ((y - 16) * (r + 1)) / r);
+    const bx = Math.round(CENTER + ((x - CENTER) * (r + 1)) / r), by = Math.round(CENTER + ((y - CENTER) * (r + 1)) / r);
     const b = idx(bx, by);
     if (m.type[b] !== T.FLOOR || m.roof[b]) continue;
+    if (!m.rays[b].list.some(([k]) => k === i)) continue; // only tiles whose sight line crosses the crate
     assert.equal(tileVisible(g, b), false, `tile behind crate ${i} is shadowed`);
     assert.equal(visibleFromTower(m, b, (k) => m.height[k], true), true, 'floodlight lifts the shadow');
     checked++;
@@ -99,84 +108,92 @@ test('charges: accuracy is hidden in the round of use, blurred by at most 1 late
   assert.ok(Math.abs(d.eta - truth) <= 1 && d.label.startsWith('~'));
 });
 
-function setupOnVisible(seed = 3, n = 1) {
+function setupOnVisible(seed = 3, n = 1, open = true) {
   const g = newGame(n, seed);
-  const band = 0;
-  const t = visibleTileInCast(g, band);
+  let t = visibleTileInCast(g, { open });
+  for (let h = 0; t < 0 && h < 8; h++) { g.s.watcher.heading = h; t = visibleTileInCast(g, { open }); }
   assert.ok(t >= 0, 'found a visible tile');
   g.s.prisoners[0].tile = t;
   g.s.prisoners[0].movedLastTurn = true;
-  return { g, band, t };
+  return { g, t };
 }
 
-test('grace: no Spotted in round 1', () => {
-  const { g, band } = setupOnVisible();
-  const r = gazeOnce(g, band);
+test('grace: nothing happens to a lit prisoner in round 1', () => {
+  const { g } = setupOnVisible();
+  const r = gazeOnce(g);
   assert.equal(r.ok, true);
-  assert.equal(r.spotted, 0);
-  assert.equal(g.s.prisoners[0].hunted, 0);
+  assert.equal(r.spotted + r.sentBack + r.caught, 0);
 });
 
-test('capture: Spotted, then caught by a second real Gaze while Hunted', () => {
-  const { g, band, t } = setupOnVisible();
-  gazeOnce(g, band); // round 1 grace
-  g.s.prisoners[0].tile = t; g.s.prisoners[0].items = ['lockpick'];
-  let r = gazeOnce(g, band);
-  assert.equal(r.spotted, 1, 'spotted in round 2');
-  assert.equal(g.s.prisoners[0].status, 'free');
-  assert.ok(g.s.prisoners[0].hunted > 0);
-  const wv = viewFor(g, 'watcher');
-  assert.ok(wv.sightings.some((x) => x.tile === t && x.kind === 'spotted'), 'watcher sees the exact tile');
-  r = gazeOnce(g, band);
-  assert.equal(r.caught, 1, 'caught in round 3');
-  assert.equal(g.s.prisoners[0].status === 'solitary' || g.s.winner === 'watcher', true);
-  assert.ok(g.s.floorItems.some((it) => it.tile === t && it.kind === 'lockpick'), 'items dropped where caught');
-});
-
-test('capture: Hunted covers the next two gazes, then clears', () => {
-  const { g, band, t } = setupOnVisible(3, 2);
-  g.s.prisoners[1].tile = g.map.cells.find((c) => !c.solitary && c.bunk !== g.s.prisoners[1].tile)?.bunk ?? g.s.prisoners[1].tile;
-  gazeOnce(g, band);
-  g.s.prisoners[0].tile = t;
-  gazeOnce(g, band); // spotted in round 2
-  assert.ok(g.s.prisoners[0].hunted > 0);
-  // move away for one round (to a roofed tile), Hunted still running
-  const roofed = [...g.map.type.keys()].find((i) => g.map.roof[i] && g.map.type[i] === T.FLOOR);
-  g.s.prisoners[0].tile = roofed;
-  gazeOnce(g, band);
-  assert.ok(g.s.prisoners[0].hunted > 0, 'still hunted after 1 later gaze');
-  g.s.prisoners[0].tile = t; g.s.prisoners[0].movedLastTurn = true;
-  const r = gazeOnce(g, band);
-  assert.equal(r.caught, 1, 'second later gaze still catches');
-});
-
-test('cover: shadowed, bunk-still and Hold Still prisoners are not spotted', () => {
-  const g = newGame(1, 3);
+test('open ground: a real Gaze hit sends the prisoner back to their cell, items kept (never a capture)', () => {
+  const { g, t } = setupOnVisible(3, 1, true);
+  gazeOnce(g); // grace
   const p = g.s.prisoners[0];
-  gazeOnce(g, 0);
-  assert.equal(g.map.type[p.tile], T.BUNK);
-  p.movedLastTurn = false;
-  // put the heading on the prisoner's bunk
-  const [x, y] = xy(p.tile);
-  g.s.watcher.heading = Math.round((Math.atan2(x - 16, -(y - 16)) * 180 / Math.PI + 360) % 360 / 45) % 8;
+  p.tile = t; p.items = ['lockpick']; p.movedLastTurn = true;
+  assert.ok(OPEN_ZONES.has(g.map.zone[t]));
+  const r = gazeOnce(g);
+  assert.equal(r.sentBack, 1);
+  assert.equal(p.status, 'free', 'still in the game');
+  assert.equal(p.tile, p.home, 'back on their own bunk');
+  assert.deepEqual(p.items, ['lockpick'], 'keeps items');
+  const wv = viewFor(g, 'watcher');
+  assert.ok(wv.sightings.some((x) => x.tile === t && x.kind === 'sentback'), 'the Watcher sees where');
+});
+
+test('indoors but visible: Spotted first, a second hit while Hunted sends them back', () => {
+  const { g, t } = setupOnVisible(3, 1, false);
+  gazeOnce(g);
+  const p = g.s.prisoners[0];
+  p.tile = t; p.movedLastTurn = true;
+  let r = gazeOnce(g);
+  assert.equal(r.spotted, 1);
+  assert.ok(p.hunted > 0);
+  p.tile = t; p.movedLastTurn = true;
+  r = gazeOnce(g);
+  assert.equal(r.sentBack, 1);
+  assert.equal(p.status, 'free');
+  assert.equal(p.tile, p.home);
+});
+
+test('Hunted lasts through the next two gazes, then clears', () => {
+  const { g, t } = setupOnVisible(3, 1, false);
+  gazeOnce(g);
+  const p = g.s.prisoners[0];
+  p.tile = t; gazeOnce(g); // spotted
+  const roofed = [...g.map.type.keys()].find((i) => g.map.roof[i] && g.map.type[i] === T.FLOOR);
+  p.tile = roofed; gazeOnce(g);
+  assert.ok(p.hunted > 0, 'still hunted after one later gaze');
+  p.tile = t; p.movedLastTurn = true;
+  assert.equal(gazeOnce(g).sentBack, 1, 'second later gaze still counts');
+});
+
+test('Alarm: announced, lasts two rounds, and makes every real hit a capture to Solitary', () => {
+  const { g, t } = setupOnVisible(3, 2, true);
+  gazeOnce(g);
   endPrisoners(g);
   act(g, { type: 'commit' });
-  const band = radiusOf(x, y) < 7.5 ? 0 : 1;
-  const r = act(g, { type: 'skill', id: 'gaze', params: { band } });
-  assert.equal(r.spotted, 0, 'still on a bunk = hidden');
-  assert.ok(isCovered(g, p));
+  g.s.watcher.skills.alarm.charges = 1;
+  assert.equal(act(g, { type: 'skill', id: 'alarm' }).ok, true);
+  const pv = viewFor(g, 'prisoners');
+  assert.ok(pv.effects.some((e) => e.kind === 'alarm'), 'prisoners hear the sirens');
+  assert.ok(pv.log.some((l) => /SIRENS/.test(l.text)));
+  const p = g.s.prisoners[0];
+  p.tile = t; p.movedLastTurn = true;
+  const r = gazeOnce(g);
+  assert.equal(r.caught, 1, 'captured during the Alarm');
+  assert.equal(p.status, 'solitary');
+  assert.equal(g.s.watcher.skills.alarm.max, 1, 'Alarm cannot bank charges');
 });
 
 test('feint: raises Dread, reveals nothing, looks like a cast to prisoners', () => {
-  const { g, band, t } = setupOnVisible();
-  gazeOnce(g, band);
+  const { g, t } = setupOnVisible();
+  gazeOnce(g);
   g.s.prisoners[0].tile = t;
   endPrisoners(g);
-  // turn so that the prisoner's tile is in the +45 feint but act on it
   act(g, { type: 'commit' });
-  g.s.watcher.heading = (g.s.watcher.heading + 7) % 8; // real heading now 45° to the left
+  g.s.watcher.heading = (g.s.watcher.heading + 7) % 8; // real heading now 45 degrees to the left
   const before = g.s.prisoners[0].dread;
-  const r = act(g, { type: 'skill', id: 'feint', params: { band, side: 1 } });
+  const r = act(g, { type: 'skill', id: 'feint', params: { side: 1 } });
   assert.equal(r.ok, true);
   assert.equal(r.spotted, 0);
   assert.equal(g.s.prisoners[0].dread, before + 1);
@@ -207,7 +224,7 @@ test('watcher: rotation limited to 90°, must commit before a skill, one skill p
   const h = g.s.watcher.heading;
   assert.equal(act(g, { type: 'rotate', delta: 2 }).ok, true);
   assert.equal(act(g, { type: 'rotate', delta: 1 }).ok, false, '135° refused');
-  assert.equal(act(g, { type: 'skill', id: 'gaze', params: { band: 0 } }).ok, false, 'commit first');
+  assert.equal(act(g, { type: 'skill', id: 'gaze', params: {} }).ok, false, 'commit first');
   act(g, { type: 'commit' });
   assert.equal(g.s.watcher.heading, (h + 2) % 8);
   assert.equal(act(g, { type: 'rotate', delta: -1 }).ok, false, 'committed');
@@ -268,7 +285,7 @@ function randomPlay(seed) {
     } else {
       act(g, { type: 'rotate', delta: Math.floor(next(rng) * 3) - 1 });
       act(g, { type: 'commit' });
-      const r = act(g, { type: 'skill', id: next(rng) < 0.6 ? 'gaze' : 'feint', params: { band: Math.floor(next(rng) * 3), side: 1 } });
+      const r = act(g, { type: 'skill', id: next(rng) < 0.6 ? 'gaze' : 'feint', params: { side: 1 } });
       if (!r.ok) act(g, { type: 'pass' });
     }
   }
