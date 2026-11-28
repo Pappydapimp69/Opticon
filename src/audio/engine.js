@@ -124,7 +124,11 @@ function build() {
     return f;
   };
   const musicLP = lp(), ambLP = lp();
-  nodes = { comp, master, musicLP, ambLP, sfx: mk('sfx'), music: mk('music', musicLP), ambience: mk('ambience', ambLP) };
+  // the siren ducks the music through its own gain, separate from the music volume
+  const musicDuck = ctx.createGain();
+  musicDuck.gain.value = 1;
+  musicDuck.connect(musicLP);
+  nodes = { comp, master, musicLP, ambLP, musicDuck, sfx: mk('sfx'), music: mk('music', musicDuck), ambience: mk('ambience', ambLP) };
   noiseBuf = makeNoiseBuffer(ctx, 3);
   return true;
 }
@@ -640,6 +644,52 @@ function stopAmbienceNow() {
   setTimeout(() => teardownGraph(g), 2500)?.unref?.();
 }
 
+// ---- siren (Watcher's Alarm) ------------------------------------------------------------
+// A slow wail (triangle LFO on pitch, ~6 s rise and fall) with a distant echo, on sfx.
+
+const siren = { on: false, graph: null };
+const SIREN_DUCK = 0.6;
+
+function startSirenNow() {
+  if (!ready() || siren.graph) return;
+  const t = ctx.currentTime;
+  const all = [];
+  const G = (v, dest) => { const g = ctx.createGain(); g.gain.value = v; if (dest) g.connect(dest); all.push(g); return g; };
+  const out = G(0.0001, nodes.sfx);
+  const voice = G(0.09, out);
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass'; lp.frequency.value = 1700; lp.Q.value = 1;
+  lp.connect(voice); all.push(lp);
+  const o1 = ctx.createOscillator(); o1.type = 'sawtooth'; o1.frequency.value = 560;
+  const o2 = ctx.createOscillator(); o2.type = 'square'; o2.frequency.value = 563;
+  const o2g = G(0.35, lp);
+  o1.connect(lp); o2.connect(o2g);
+  const lfo = ctx.createOscillator(); lfo.type = 'triangle'; lfo.frequency.value = 0.16;
+  const depth = G(230);
+  lfo.connect(depth);
+  depth.connect(o1.frequency); depth.connect(o2.frequency);
+  // distant echo off the outer wall
+  const dl = ctx.createDelay(1.5); dl.delayTime.value = 0.42;
+  const fb = G(0.35);
+  const fbLp = ctx.createBiquadFilter(); fbLp.type = 'lowpass'; fbLp.frequency.value = 1100;
+  const wet = G(0.5, out);
+  voice.connect(dl); dl.connect(fbLp).connect(fb).connect(dl); dl.connect(wet);
+  all.push(o1, o2, lfo, dl, fbLp);
+  const srcs = [o1, o2, lfo];
+  for (const s of srcs) s.start(t);
+  out.gain.setTargetAtTime(1, t, 0.25);
+  nodes.musicDuck.gain.setTargetAtTime(SIREN_DUCK, t, 0.4);
+  siren.graph = { out, srcs, all };
+}
+
+function stopSirenNow() {
+  if (!ready() || !siren.graph) return;
+  const g = siren.graph;
+  siren.graph = null;
+  nodes.musicDuck.gain.setTargetAtTime(1, ctx.currentTime, 0.8);
+  fadeOutGraph(g, 0.5, 3000);
+}
+
 function playRecipe(name, opts) {
   if (!ready() || settings.muted) return false;
   const recipe = RECIPES[name];
@@ -700,6 +750,7 @@ export const audio = {
       s.start(0);
       if (music.on) startMusicNow();
       if (amb.on) startAmbienceNow();
+      if (siren.on) startSirenNow();
       applyEnv(0.01);
       applyIntensity();
       applyDread();
@@ -819,6 +870,19 @@ export const audio = {
   },
 
   getMusicMood() { return music.mood; },
+
+  /** Looping prison siren while the Watcher's Alarm runs; ducks music ~40%. Idempotent. */
+  startSiren() {
+    siren.on = true;
+    startSirenNow();
+  },
+
+  stopSiren() {
+    siren.on = false;
+    stopSirenNow();
+  },
+
+  isSirenOn() { return siren.on; },
 
   startAmbience() {
     amb.on = true;

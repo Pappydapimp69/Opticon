@@ -496,6 +496,96 @@ function thunder(k, o) {
   lp.connect(g).connect(k.out);
 }
 
+/** Klaxon burst for the moment the Alarm is raised. */
+function alarmStart(k) {
+  const t = k.t;
+  tone(k, { f: 70, f2: 40, d: 0.4, peak: 0.6 });
+  const bp = k.filter('bandpass', 900, 0.9);
+  bp.connect(k.out);
+  for (let i = 0; i < 3; i++) {
+    const tb = t + i * 0.45;
+    const g = k.gain();
+    swell(g.gain, tb, 0.02, 0.22, 0.3, 0.06);
+    g.connect(bp);
+    for (const f of [311.13, 440]) k.osc(i % 2 ? 'square' : 'sawtooth', f, tb, 0.4).connect(g);
+  }
+}
+
+/** You were seen in the open and dragged back: hit, whoosh, cell-door slam (~1.5 s). */
+function sentBackCore(k, soft) {
+  const t = k.t;
+  const v = soft ? 0.45 : 1;
+  // the hit: a dissonant cluster closing down
+  const lp = k.filter('lowpass', soft ? 2500 : 5000, 2);
+  glide(lp.frequency, t, soft ? 2500 : 5000, 500, 0.5);
+  const hg = k.gain();
+  env(hg.gain, t, 0.004, 0.3 * v, 0.55);
+  const cluster = soft ? [233.08, 349.23] : [233.08, 246.94, 349.23, 369.99];
+  for (const f of cluster) k.osc('sawtooth', f, t, 0.6).connect(lp);
+  lp.connect(hg).connect(k.out);
+  if (!soft) burst(k, { type: 'highpass', f: 2500, d: 0.08, peak: 0.5 });
+  tone(k, { f: 90, f2: 40, d: 0.35, peak: 0.5 * v });
+  // the whoosh: being dragged away
+  const tw = t + 0.15;
+  const s = k.noise(tw, 0.75);
+  const bp = k.filter('bandpass', 300, 1.5);
+  bp.frequency.setValueAtTime(300, tw);
+  bp.frequency.exponentialRampToValueAtTime(soft ? 1500 : 3000, tw + 0.35);
+  bp.frequency.exponentialRampToValueAtTime(200, tw + 0.7);
+  const wg = k.gain();
+  swell(wg.gain, tw, 0.3, 0.3 * v, 0.05, 0.35);
+  s.connect(bp).connect(wg).connect(k.out);
+  // the slam
+  const ts = t + 0.85;
+  tone(k, { t: ts, f: 70, f2: 32, d: 0.55, peak: 0.85 * v });
+  burst(k, { t: ts, type: 'lowpass', f: 900, d: 0.12, peak: 0.6 * v });
+  ring(k, { t: ts, f: 110, ratios: [1, 1.51, 2.69, 3.9], peak: 0.25 * v, d: 0.65, type: 'triangle' });
+}
+function sentBack(k) { sentBackCore(k, false); }
+function sentBackOther(k) { sentBackCore(k, true); }
+
+/** You were spotted: a sharp intake, a stab, and a heartbeat thump that bends down. */
+function spottedYou(k) {
+  const t = k.t;
+  // intake of breath
+  const s = k.noise(t, 0.3);
+  const bp = k.filter('bandpass', 800, 2);
+  glide(bp.frequency, t, 800, 3500, 0.22);
+  const ig = k.gain();
+  swell(ig.gain, t, 0.18, 0.18, 0.02, 0.06);
+  s.connect(bp).connect(ig).connect(k.out);
+  // the stab
+  const ts = t + 0.2;
+  const lp = k.filter('lowpass', 6000, 3);
+  glide(lp.frequency, ts, 6000, 900, 0.6);
+  const sg = k.gain();
+  env(sg.gain, ts, 0.003, 0.38, 0.7);
+  for (const f of [466.16, 493.88, 739.99]) k.osc('sawtooth', f, ts, 0.75).connect(lp);
+  lp.connect(sg).connect(k.out);
+  burst(k, { t: ts, type: 'highpass', f: 3000, d: 0.1, peak: 0.45 });
+  tone(k, { t: ts, type: 'square', f: 1864.66, d: 0.15, peak: 0.08 });
+  // pitch-bent heartbeat: lub-dub sagging downward
+  tone(k, { t: ts + 0.12, f: 85, f2: 30, a: 0.006, d: 0.3, peak: 0.9, glideDur: 0.28 });
+  tone(k, { t: ts + 0.42, f: 70, f2: 26, a: 0.006, d: 0.3, peak: 0.65, glideDur: 0.28 });
+}
+
+/** The beam passes over you while you are hidden: low swelling hum, held breath. Subtle. */
+function nearMiss(k) {
+  const t = k.t;
+  const lp = k.filter('lowpass', 250, 1);
+  glide(lp.frequency, t, 250, 600, 1.0);
+  const hg = k.gain();
+  swell(hg.gain, t, 0.9, 0.12, 0.4, 1.0);
+  k.osc('sawtooth', 55, t, 2.4).connect(lp);
+  k.osc('sine', 110, t, 2.4).connect(lp);
+  lp.connect(hg).connect(k.out);
+  // held breath: a faint high ring in the ears, then a small exhale at the end
+  const rg = k.gain();
+  swell(rg.gain, t + 0.2, 0.8, 0.012, 0.5, 0.6);
+  k.osc('sine', 1760, t + 0.2, 2.2).connect(rg).connect(k.out);
+  burst(k, { t: t + 1.9, type: 'lowpass', f: 700, a: 0.08, d: 0.35, peak: 0.05 });
+}
+
 /** The recipe table. engine.play(name) looks names up here. */
 export const RECIPES = Object.freeze({
   step,
@@ -527,6 +617,11 @@ export const RECIPES = Object.freeze({
   splash_eye: splashEye,
   decoy,
   thunder,
+  alarm_start: alarmStart,
+  sent_back: sentBack,
+  sent_back_other: sentBackOther,
+  spotted_you: spottedYou,
+  near_miss: nearMiss,
 });
 
 /** Recipes that read opts.distance themselves (the engine skips its generic falloff). */

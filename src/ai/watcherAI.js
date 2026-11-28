@@ -1,7 +1,8 @@
 // Watcher AI. Reads ONLY a watcher view (viewFor(game, 'watcher')) and its
 // own memory. It keeps a belief grid per free prisoner and picks the heading
-// and skill with the best expected value.
-import { T, RULES, BANDS } from '../core/constants.js';
+// and skill with the best expected value. The real Gaze is one tapered beam
+// along the heading (no depth choice); a Feint is the same beam at +-45.
+import { T, RULES } from '../core/constants.js';
 import { makeRng, next, hash } from '../core/rng.js';
 import {
   NT, mapInfo, visibilityGrid, enterCost, forwardSearch, normalize, uniformOver, reachMask, xy, angDiff,
@@ -11,12 +12,13 @@ export const WATCHER_DIFFICULTY = {
   //        eps: clue floor (lower = sharper); noise: EV jitter; mp: extra diffusion budget over BASE_MP (blurrier);
   //        exitBias: drift toward exits; grades: use blurred accuracy as evidence;
   //        look: plan heading/area skills on the predicted (next-round) belief.
-  easy: { eps: 0.3, noise: 0.45, gazeMin: 0.3, mp: 1, exitBias: 0.1, grades: false, look: false, clueBudget: 4, guard: 0.15 },
-  medium: { eps: 0.1, noise: 0.15, gazeMin: 0.2, mp: 0, exitBias: 0.3, grades: true, look: false, clueBudget: 3, guard: 0.45 },
-  hard: { eps: 0.04, noise: 0.04, gazeMin: 0.14, mp: 0, exitBias: 0.45, grades: true, look: true, clueBudget: 3, guard: 0.6 },
+  easy: { eps: 0.3, noise: 0.45, gazeMin: 0.3, mp: 1, exitBias: 0.1, grades: false, look: false, clueBudget: 4, guard: 0.15, alarmOuter: 0.5 },
+  medium: { eps: 0.1, noise: 0.15, gazeMin: 0.2, mp: 0, exitBias: 0.3, grades: true, look: false, clueBudget: 3, guard: 0.45, alarmOuter: 1.0 },
+  hard: { eps: 0.04, noise: 0.04, gazeMin: 0.14, mp: 0, exitBias: 0.45, grades: true, look: true, clueBudget: 3, guard: 0.6, alarmOuter: 1.2 },
 };
 
-const SPOT_V = 1, CATCH_V = 4;
+// value of a real hit: Spotted (indoors), sent back to the cell (open ground or a second hit), captured (Alarm)
+const SPOT_V = 0.5, SENDBACK_V = 0.8, CAPTURE_V = 5;
 
 // ---------- belief maintenance ----------
 function reachFrom(view, mi, i, budget, cache) {
@@ -115,11 +117,12 @@ function applyClues(mem, view, mi, P, round) {
 }
 
 function regionTiles(mi, view, id, params, heading) {
-  const out = [];
   if (id === 'gaze' || id === 'feint') {
     const c = ((heading + (id === 'feint' ? params.side : 0)) % 8 + 8) % 8;
-    return Array.from(mi.cast[c][params.band]);
+    return Array.from(mi.beam[c]);
   }
+  const out = [];
+  if (id === 'alarm') return out;
   for (let i = 0; i < NT; i++) {
     if (view.map.type[i] === T.TOWER) continue;
     if ((id === 'voice' || id === 'floodlight') && mi.sec[i] === params.sector) out.push(i);
@@ -128,38 +131,58 @@ function regionTiles(mi, view, id, params, heading) {
   return out;
 }
 
+/** Where a sent-back prisoner now is: their own cell (bunk first), known to the warden. */
+function homeBelief(mi, home) {
+  const cell = mi.cells.find((c) => c.bunk === home);
+  const b = new Float64Array(NT);
+  b[home] = 0.85;
+  const rest = cell ? cell.interior.filter((i) => i !== home && mi.stand[i]) : [];
+  for (const i of rest) b[i] += 0.15 / rest.length;
+  if (!rest.length) b[home] = 1;
+  return b;
+}
+
 /** Things learned from last round's own actions, visible only now. */
 function applyAftermath(mem, view, mi, P) {
   const prevRound = view.round - 1;
-  // 1. sightings pin
+  // 1. sightings pin (spotted: where it stood; sent back: its own cell)
   for (const s of view.sightings) {
-    if (s.round !== prevRound) continue;
-    if (mem.b[s.pid]) { const b = new Float64Array(NT); b[s.tile] = 1; mem.b[s.pid] = b; mem.pinned[s.pid] = true; }
+    if (s.round !== prevRound || !mem.b[s.pid]) continue;
+    if (s.kind === 'sentback') {
+      const home = view.prisoners[s.pid]?.home;
+      mem.b[s.pid] = home >= 0 ? homeBelief(mi, home) : uniformOver(mi.bunks);
+    } else { const b = new Float64Array(NT); b[s.tile] = 1; mem.b[s.pid] = b; }
+    mem.pinned[s.pid] = true;
   }
   // 2. an empty real gaze clears what it could see
   const pg = mem.pending;
   if (pg && pg.round === prevRound && prevRound > RULES.GRACE_ROUNDS) {
     const cast = view.casts.find((c) => c.round === prevRound && c.real);
     if (cast) {
-      const hit = new Set([...cast.spotted, ...cast.caught]);
+      const hit = new Set([...cast.spotted, ...cast.caught, ...(cast.sentBack || [])]);
       for (const p of view.prisoners) {
         if (p.status !== 'free' || hit.has(p.id) || !mem.b[p.id] || mem.pinned[p.id]) continue;
         const b = mem.b[p.id];
+        const save = Float64Array.from(b);
         const ghost = p.archetype === 'ghost' ? 0.25 : 0;
         for (const t of pg.tiles) b[t] *= Math.max(ghost, view.map.type[t] === T.BUNK ? 0.5 : 0.03);
-        if (normalize(b) <= 0) mem.b[p.id] = uniformOver(Array.from(mi.standList));
+        if (normalize(b) <= 0) mem.b[p.id] = save;
       }
     }
   }
   // 3. a 'wild' grade means no free prisoner was within 5 tiles of the skill
-  if (P.grades && mem.lastSkill && mem.lastSkill.round === prevRound) {
+  if (P.grades && mem.lastSkill && mem.lastSkill.round === prevRound && mem.lastSkill.region.length) {
     const g = view.watcher.skills[mem.lastSkill.id]?.lastGrade;
     if (g === 'wild') {
       const reg = mem.lastSkill.region;
       const near = new Uint8Array(NT);
-      for (const i of mi.standList) {
-        const [x, y] = xy(i);
-        for (const r of reg) { const [rx, ry] = xy(r); if ((x - rx) ** 2 + (y - ry) ** 2 <= 25) { near[i] = 1; break; } }
+      for (const r of reg) {
+        const [rx, ry] = xy(r);
+        for (let dy = -5; dy <= 5; dy++) for (let dx = -5; dx <= 5; dx++) {
+          if (dx * dx + dy * dy > 25) continue;
+          const x = rx + dx, y = ry + dy;
+          if (x >= 0 && y >= 0 && x < mi.size && y < mi.size) near[y * mi.size + x] = 1;
+        }
       }
       for (const p of view.prisoners) {
         const b = mem.b[p.id];
@@ -176,7 +199,7 @@ function applyAftermath(mem, view, mi, P) {
 function updateBeliefs(mem, view, mi, P) {
   if (!mem.init) {
     mem.init = true; mem.b = {}; mem.status = {}; mem.lastRound = 0; mem.pinned = {};
-    mem.pending = null; mem.lastSkill = null; mem.stats = { evals: 0 };
+    mem.pending = null; mem.lastSkill = null;
   }
   if (mem.lastRound === view.round) return;
   applyAftermath(mem, view, mi, P);
@@ -184,6 +207,7 @@ function updateBeliefs(mem, view, mi, P) {
     if (p.status !== 'free') { delete mem.b[p.id]; mem.status[p.id] = p.status; continue; }
     if (!mem.b[p.id]) {
       if (mem.status[p.id] === 'solitary') mem.b[p.id] = uniformOver(mi.solInterior.length ? mi.solInterior : [mi.solDoor]);
+      else if (p.home >= 0) mem.b[p.id] = homeBelief(mi, p.home); // the warden knows every prisoner's cell
       else mem.b[p.id] = uniformOver(mi.bunks);
     }
     mem.status[p.id] = p.status;
@@ -203,20 +227,31 @@ function updateBeliefs(mem, view, mi, P) {
 // ---------- evaluation ----------
 function circ(a, b) { const d = Math.abs(a - b) % 8; return Math.min(d, 8 - d); }
 
-function gazeEV(mi, view, vis, beliefs, c, band) {
+/** Is an Alarm sounding in this round's Watcher phase? */
+export function alarmNow(view, round = view.round) {
+  return view.effects.some((e) => e.kind === 'alarm' && e.from <= round && e.until >= round);
+}
+
+/** Value of a real hit on prisoner p standing (uncovered, visible) on tile t. */
+function hitValue(mi, p, t, alarm) {
+  if (alarm) return CAPTURE_V;
+  if (mi.open[t] || p.hunted > 0) return SENDBACK_V + 0.35 * mi.ring[t]; // back to the cell: further out = bigger setback
+  return SPOT_V;
+}
+
+function gazeEV(mi, view, vis, beliefs, c, alarm) {
   if (view.round <= RULES.GRACE_ROUNDS) return 0;
   let ev = 0;
-  const tiles = mi.cast[c][band];
+  const tiles = mi.beam[c];
   for (const { p, b } of beliefs) {
-    const w = p.hunted > 0 ? CATCH_V : SPOT_V;
     const ghost = p.archetype === 'ghost' ? 0.85 : 1;
     let m = 0;
     for (let k = 0; k < tiles.length; k++) {
       const t = tiles[k];
       if (!vis[t] || b[t] <= 0) continue;
-      m += b[t] * (mi.type[t] === T.BUNK ? 0.45 : 1);
+      m += b[t] * (mi.type[t] === T.BUNK ? 0.45 : 1) * hitValue(mi, p, t, alarm);
     }
-    ev += w * m * ghost;
+    ev += m * ghost;
   }
   return ev;
 }
@@ -228,14 +263,14 @@ function passiveValue(mi, view, beliefs, h) {
   return v;
 }
 
-function feintEV(mi, view, beliefs, c, band) {
+function feintEV(mi, view, beliefs, c) {
   let v = 0;
-  const tiles = mi.cast[c][band];
+  const tiles = mi.beam[c];
   for (const { b } of beliefs) for (let k = 0; k < tiles.length; k++) { const t = tiles[k]; if (!view.map.roof[t]) v += b[t]; }
   return v;
 }
 
-function charges(view, id) { return view.watcher.skills[id].charges; }
+function charges(view, id) { return view.watcher.skills[id]?.charges ?? 0; }
 
 export function watcherDecide(view, mem, opts = {}) {
   const P = WATCHER_DIFFICULTY[opts.difficulty] ?? WATCHER_DIFFICULTY.medium;
@@ -248,81 +283,91 @@ export function watcherDecide(view, mem, opts = {}) {
   const beliefs = view.prisoners.filter((p) => p.status === 'free' && mem.b[p.id]).map((p) => ({ p, b: mem.b[p.id] }));
   const h0 = view.watcher.heading;
   const headings = [-2, -1, 0, 1, 2].map((d) => (h0 + d + 8) % 8);
+  const alarm = alarmNow(view);
+  const SC = mi.SECTORS;
 
   // predicted belief (one more prisoner phase) for skills that act next round
-  let future = beliefs;
-  if (P.look) {
-    future = beliefs.map(({ p, b }) => ({ p, b: diffuse(b, view, mi, P, mem.reachCache ?? new Map(), view.round + 1) }));
-  }
+  const future = P.look
+    ? beliefs.map(({ p, b }) => ({ p, b: diffuse(b, view, mi, P, mem.reachCache ?? new Map(), view.round + 1) }))
+    : beliefs;
 
-  // best gaze per heading
+  // best real beam per heading
   let best = { v: -1 };
   const headScore = {};
   for (const h of headings) {
-    let hb = 0;
-    for (let band = 0; band < BANDS.length; band++) {
-      const ev = gazeEV(mi, view, vis, beliefs, h, band) * jit();
-      if (ev > hb) hb = ev;
-      if (ev > best.v) best = { v: ev, h, band };
-    }
-    headScore[h] = hb + 0.25 * passiveValue(mi, view, future, h);
+    const ev = gazeEV(mi, view, vis, beliefs, h, alarm) * jit();
+    if (ev > best.v) best = { v: ev, h };
+    headScore[h] = ev + 0.2 * passiveValue(mi, view, future, h);
   }
 
   const cands = [];
   const gz = charges(view, 'gaze');
   if (gz >= 1 && best.v > 0) {
-    const thr = P.gazeMin * (gz >= 2 ? 0.6 : 1) * (gz >= 3 ? 0.5 : 1) * (view.round >= view.dawn - 1 ? 0.3 : 1);
-    if (best.v >= thr) cands.push({ v: best.v, h: best.h, id: 'gaze', params: { band: best.band }, reason: gazeReason(view, beliefs, mem) });
+    const thr = alarm ? 0.02 : P.gazeMin * (gz >= 2 ? 0.6 : 1) * (gz >= 3 ? 0.5 : 1) * (view.round >= view.dawn - 1 ? 0.3 : 1);
+    if (best.v >= thr) cands.push({ v: best.v * (alarm ? 1.5 : 1), h: best.h, id: 'gaze', params: {}, reason: gazeReason(view, beliefs, alarm) });
   }
-  // heading for non-gaze rounds: point where next round's gaze would pay, plus the passive wedge
+  // heading for non-gaze rounds: where next round's beam would pay, plus the passive view
   let hNon = h0, hv = -1;
   for (const h of headings) { const v = headScore[h] * jit(); if (v > hv) { hv = v; hNon = h; } }
 
   if (charges(view, 'feint') >= 1) {
     let fb = { v: 0 };
-    for (const h of headings) for (const side of [-1, 1]) for (let band = 0; band < 3; band++) {
-      const v = feintEV(mi, view, beliefs, (h + side + 8) % 8, band) * 0.22 * jit() + 0.05 * (headScore[h] ?? 0);
-      if (v > fb.v) fb = { v, h, side, band };
+    for (const h of headings) for (const side of [-1, 1]) {
+      const v = feintEV(mi, view, beliefs, (h + side + 8) % 8) * 0.12 * jit() + 0.05 * (headScore[h] ?? 0);
+      if (v > fb.v) fb = { v, h, side };
     }
-    if (fb.v > 0.03) cands.push({ v: fb.v, h: fb.h, id: 'feint', params: { band: fb.band, side: fb.side } });
+    if (fb.v > 0.03) cands.push({ v: fb.v, h: fb.h, id: 'feint', params: { side: fb.side } });
   }
-  const secMass = new Float64Array(32), octMass = new Float64Array(8), roofOct = new Float64Array(8), shadowSec = new Float64Array(32);
-  let nearChute = 0;
+  const secMass = new Float64Array(SC), octMass = new Float64Array(8), roofOct = new Float64Array(8), shadowSec = new Float64Array(SC);
+  let nearChute = 0, outerMass = 0;
   const [cx, cy] = mi.chute >= 0 ? xy(mi.chute) : [-99, -99];
   for (const { p, b } of future) {
-    const hw = p.hunted > 0 ? CATCH_V : SPOT_V; // a Hunted prisoner hiding in a shadow is the floodlight's best target
+    const hw = p.hunted > 0 ? 2 : 1; // a Hunted prisoner hiding in a shadow is the floodlight's best target
     for (const i of mi.standList) {
       const m = b[i];
       if (m <= 0) continue;
       secMass[mi.sec[i]] += m; octMass[mi.oct[i]] += m;
+      if (mi.ring[i] >= 3) outerMass += m;
       if (view.map.roof[i]) roofOct[mi.oct[i]] += m;
       else if (!vis[i] && view.map.type[i] !== T.BUNK) shadowSec[mi.sec[i]] += m * hw;
       const [x, y] = xy(i);
-      if (Math.hypot(x - cx, y - cy) <= 4.5) nearChute += m;
+      if (Math.hypot(x - cx, y - cy) <= 5) nearChute += m;
     }
   }
   if (charges(view, 'voice') >= 1) {
-    let s = 0; for (let k = 1; k < 32; k++) if (secMass[k] > secMass[s]) s = k;
-    cands.push({ v: secMass[s] * 0.35 * jit(), h: hNon, id: 'voice', params: { sector: s } });
+    let s = 0; for (let k = 1; k < SC; k++) if (secMass[k] > secMass[s]) s = k;
+    cands.push({ v: secMass[s] * 0.3 * jit(), h: hNon, id: 'voice', params: { sector: s } });
   }
   if (charges(view, 'echo') >= 1) {
     let o = 0, ov = -1;
-    for (let k = 0; k < 8; k++) { const v = octMass[k] * 0.2 + roofOct[k] * 0.25; if (v > ov) { ov = v; o = k; } }
+    for (let k = 0; k < 8; k++) { const v = octMass[k] * 0.15 + roofOct[k] * 0.25; if (v > ov) { ov = v; o = k; } }
     cands.push({ v: ov * jit(), h: hNon, id: 'echo', params: { octant: o } });
   }
   if (charges(view, 'lockdown') >= 1 && mi.chute >= 0) {
     const d = view.doors[mi.chute];
     const sealed = d && d.sealedUntil >= view.round + 1;
     const o = mi.oct[mi.chute];
-    // the chute is in the roofed corridor: Lockdown is the only answer to it
-    const v = sealed ? 0 : P.guard + nearChute * (d && !d.locked ? 3 : 1.2) + octMass[o] * 0.05 + (d && !d.locked ? 1 : 0);
+    // the chute is in the roofed guard ring: Lockdown is the only answer to it
+    const v = sealed ? 0 : P.guard * Math.min(1, outerMass + 0.2) + nearChute * (d && !d.locked ? 3 : 1.2) + (d && !d.locked ? 1 : 0);
     cands.push({ v: v * jit(), h: hNon, id: 'lockdown', params: { octant: o } });
   }
   if (charges(view, 'floodlight') >= 1) {
     const soon = gz >= 1 || (view.watcher.skills.gaze.eta ?? 9) <= 1;
-    let s = 0; for (let k = 1; k < 32; k++) if (shadowSec[k] > shadowSec[s]) s = k;
+    let s = 0; for (let k = 1; k < SC; k++) if (shadowSec[k] > shadowSec[s]) s = k;
     const active = view.effects.some((e) => e.kind === 'floodlight' && e.sector === s && e.until >= view.round + 1);
     cands.push({ v: active ? 0 : shadowSec[s] * (soon ? 1.6 : 0.5) * jit() /* lights the next 2 rounds of Gaze */, h: hNon, id: 'floodlight', params: { sector: s } });
+  }
+  if (charges(view, 'alarm') >= 1 && !alarm && !alarmNow(view, view.round + 1)) {
+    // Sirens make the next two beams captures. Worth it when the beam can reach
+    // concentrated mass next round, or prisoners are near the outer exits, and a
+    // Gaze will be ready to use it.
+    const reach = [-2, -1, 0, 1, 2].map((d) => (hNon + d + 8) % 8);
+    let m = 0;
+    for (const h of reach) m = Math.max(m, gazeEV(mi, view, vis, future, h, true) / CAPTURE_V);
+    const gazeReady = gz >= 2 ? 1 : gz >= 1 ? 0.75 : (view.watcher.skills.gaze.eta ?? 9) <= 1 ? 0.5 : 0.1;
+    const late = view.round >= view.dawn - 3 ? 0.5 : 0;
+    const v = (m * CAPTURE_V * 1.4 + outerMass * P.alarmOuter + late) * gazeReady;
+    cands.push({ v: v * jit(), h: hNon, id: 'alarm', params: {} });
   }
 
   cands.sort((a, z) => z.v - a.v);
@@ -338,9 +383,7 @@ export function watcherDecide(view, mem, opts = {}) {
     if (pick.reason) a.reason = pick.reason;
     actions.push(a);
     mem.lastSkill = { round: view.round, id: pick.id, region: regionTiles(mi, view, pick.id, pick.params, finalH) };
-    if (pick.id === 'gaze') {
-      mem.pending = { round: view.round, tiles: Array.from(mi.cast[finalH][pick.params.band]).filter((t) => vis[t]) };
-    }
+    if (pick.id === 'gaze') mem.pending = { round: view.round, tiles: Array.from(mi.beam[finalH]).filter((t) => vis[t]) };
   } else {
     actions.push({ type: 'pass' });
     mem.lastSkill = null;
@@ -348,7 +391,8 @@ export function watcherDecide(view, mem, opts = {}) {
   return actions;
 }
 
-function gazeReason(view, beliefs, mem) {
+function gazeReason(view, beliefs, alarm) {
+  if (alarm) return 'alarm';
   if (beliefs.some(({ p }) => p.hunted > 0)) return 'hunted';
   if (view.clues.some((c) => c.round === view.round && c.exact)) return 'exact-clue';
   if (view.clues.some((c) => c.round === view.round)) return 'sector-clue';

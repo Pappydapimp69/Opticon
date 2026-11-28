@@ -9,6 +9,7 @@ const REQUIRED = [
   'gaze', 'feint', 'voice', 'echo', 'floodlight', 'spotted', 'caught', 'escape', 'pickup',
   'drop', 'ui_move', 'ui_select', 'ui_back', 'ui_error', 'turn_start', 'pass_device',
   'dawn', 'splash_eye', 'decoy', 'thunder',
+  'alarm_start', 'sent_back', 'sent_back_other', 'spotted_you', 'near_miss',
 ];
 const SURFACES = ['concrete', 'grate', 'gravel', 'puddle', 'glass', 'cloth', 'metal'];
 
@@ -73,7 +74,7 @@ class FakeBufferSource extends FakeSource {
   constructor(ctx) { super(ctx); this.buffer = null; this.loop = false; this.playbackRate = new FakeParam(1); }
   start(t, o) { if (!this.buffer) throw new Error('no buffer'); super.start(t, o); }
 }
-class FakeGain extends FakeNode { constructor(ctx) { super(ctx); this.gain = new FakeParam(1); } }
+class FakeGain extends FakeNode { constructor(ctx) { super(ctx); this.gain = new FakeParam(1); ctx.stats.gains.push(this); } }
 class FakeBiquad extends FakeNode {
   constructor(ctx) {
     super(ctx);
@@ -95,7 +96,7 @@ class FakeComp extends FakeNode {
 class FakeAudioContext {
   constructor() {
     this.sampleRate = 48000; this.currentTime = 0; this.state = 'suspended';
-    this.stats = { created: 0, sources: [], oscs: [], biquads: [] };
+    this.stats = { created: 0, sources: [], oscs: [], biquads: [], gains: [] };
     this.destination = new FakeNode(this);
     FakeAudioContext.last = this;
   }
@@ -123,7 +124,7 @@ test('engine imports in Node without window or AudioContext', () => {
   assert.equal(typeof audio, 'object');
   for (const fn of ['unlock', 'setVolume', 'getVolume', 'setMuted', 'isMuted', 'play', 'setDread',
     'startMusic', 'stopMusic', 'setMusicMood', 'startAmbience', 'stopAmbience',
-    'thunder', 'setScene', 'getScene', 'setIntensity', 'getIntensity', 'setEnvironment', 'getEnvironment']) {
+    'startSiren', 'stopSiren', 'isSirenOn', 'thunder', 'setScene', 'getScene', 'setIntensity', 'getIntensity', 'setEnvironment', 'getEnvironment']) {
     assert.equal(typeof audio[fn], 'function', fn);
   }
 });
@@ -159,6 +160,8 @@ test('before unlock everything is a silent no-op', () => {
   audio.setEnvironment(null); audio.setEnvironment({ rain: 'wet' });
   assert.deepEqual(audio.getEnvironment(), { rain: 0.3, indoor: 1 });
   audio.setEnvironment({ rain: 1, indoor: 0 });
+  audio.startSiren(); audio.startSiren(); assert.equal(audio.isSirenOn(), true);
+  audio.stopSiren(); audio.stopSiren(); assert.equal(audio.isSirenOn(), false);
   assert.equal(audio.isUnlocked(), false);
 });
 
@@ -295,4 +298,23 @@ test('scene switch, intensity layers, mood tint and environment on a fake contex
   } finally {
     audio.stopMusic(); audio.stopAmbience(); audio.setScene('menu'); audio.setIntensity(0);
   }
+});
+
+test('siren: idempotent loop on the sfx bus that ducks the music about 40%', async () => {
+  const ctx = FakeAudioContext.last;
+  const ducked = () => ctx.stats.gains.filter((g) => g.gain.target === 0.6);
+  const n0 = ctx.stats.created;
+  audio.startSiren();
+  const n1 = ctx.stats.created;
+  assert.ok(n1 - n0 >= 8, 'siren graph built');
+  assert.ok(ctx.stats.oscs.slice(-3).some((o) => o.type === 'triangle' && o.frequency.value < 1), 'slow wail LFO');
+  audio.startSiren();
+  assert.equal(ctx.stats.created, n1, 'second startSiren builds nothing');
+  const duck = ducked();
+  assert.equal(duck.length, 1, 'music duck set to 0.6');
+  audio.stopSiren(); audio.stopSiren();
+  assert.equal(duck[0].gain.target, 1, 'music restored after the siren');
+  assert.equal(audio.isSirenOn(), false);
+  audio.startSiren(); audio.stopSiren();
+  for (const n of ['alarm_start', 'sent_back', 'sent_back_other', 'spotted_you', 'near_miss']) audio.play(n);
 });

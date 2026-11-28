@@ -5,8 +5,8 @@
 // Everything here takes a view (from viewFor) or its `map`, never a game.
 // The map arrays in a view are shared with the live game, so nothing in this
 // module ever writes into view.map.
-import { SIZE, T, NOISY, LOUD_EVEN_SNEAKING, SOFTENED, BANDS } from '../core/constants.js';
-import { xy, angleOf, radiusOf, sectorOf, octantOf, inCast, angDiff, visibleFromTower } from '../core/geometry.js';
+import { SIZE, T, NOISY, LOUD_EVEN_SNEAKING, SOFTENED, RINGS, OPEN_ZONES } from '../core/constants.js';
+import { xy, angleOf, radiusOf, sectorOf, octantOf, ringOf, inBeam, angDiff, visibleFromTower, SECTOR_COUNT } from '../core/geometry.js';
 
 export const NT = SIZE * SIZE;
 const infoCache = new WeakMap();
@@ -22,7 +22,8 @@ export function mapInfo(map) {
   const nb = new Int32Array(NT * 4).fill(-1);
   const crateAdj = new Uint8Array(NT);
   const ang = new Float32Array(NT), rad = new Float32Array(NT);
-  const sec = new Uint8Array(NT), oct = new Uint8Array(NT), band = new Int8Array(NT).fill(-1);
+  const sec = new Uint8Array(NT), oct = new Uint8Array(NT), ring = new Int8Array(NT).fill(-1);
+  const open = new Uint8Array(NT);
   const standList = [];
   const bunks = [];
   for (let i = 0; i < NT; i++) {
@@ -40,32 +41,29 @@ export function mapInfo(map) {
     }
     ang[i] = angleOf(x, y); rad[i] = radiusOf(x, y);
     sec[i] = sectorOf(x, y); oct[i] = octantOf(x, y);
-    for (let b = 0; b < BANDS.length; b++) if (rad[i] >= BANDS[b].r0 && rad[i] < BANDS[b].r1) band[i] = b;
+    ring[i] = Math.min(RINGS.length - 1, ringOf(x, y));
+    open[i] = map.zone && OPEN_ZONES.has(map.zone[i]) && (t === T.FLOOR || t === T.SEWER) ? 1 : 0;
   }
   for (let i = 0; i < NT; i++) {
     if (type[i] !== T.FLOOR) continue;
     for (let k = 0; k < 4; k++) { const j = nb[i * 4 + k]; if (j >= 0 && type[j] === T.CRATE) crateAdj[i] = 1; }
   }
-  // Cast regions (standable tiles only) for the 8 centre angles x 3 bands,
-  // and plain 90° wedges for the 8 headings.
-  const cast = [], wedge = [];
+  // The tapered beam (standable tiles only) for the 8 centre angles: the real
+  // Gaze, a Feint (heading +-45) and the passive view all use this shape.
+  const beam = [], wedge = [];
   for (let c = 0; c < 8; c++) {
-    cast.push([]);
     const w = new Uint8Array(NT);
-    for (const i of standList) if (angDiff(ang[i], c * 45) <= 45 + 1e-9) w[i] = 1;
-    wedge.push(w);
-    for (let b = 0; b < BANDS.length; b++) {
-      const list = [];
-      for (const i of standList) { const [x, y] = xy(i); if (inCast(x, y, c * 45, b)) list.push(i); }
-      cast[c].push(Int32Array.from(list));
-    }
+    const list = [];
+    for (const i of standList) { const [x, y] = xy(i); if (inBeam(x, y, c * 45)) { w[i] = 1; list.push(i); } }
+    wedge.push(w); beam.push(Int32Array.from(list));
   }
   const DIRN = ['E', 'W', 'S', 'N'];
   mi = {
-    type, stand, exitT, nb, crateAdj, ang, rad, sec, oct, band, cast, wedge, DIRN,
+    type, stand, exitT, nb, crateAdj, ang, rad, sec, oct, ring, open, beam, wedge, DIRN, SECTORS: SECTOR_COUNT,
     standList: Int32Array.from(standList), bunks, perim,
     gate: map.gate, chute: map.chute, sewer: map.sewer, perimWindows: map.perimWindows,
     solDoor: map.solitary ? map.solitary.door : -1, solInterior: map.solitary ? map.solitary.interior : [],
+    cells: map.cells || [],
   };
   mi.dExit = staticExitDistance(mi, map);
   infoCache.set(map.type, mi);

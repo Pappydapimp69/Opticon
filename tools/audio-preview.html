@@ -35,6 +35,7 @@
     <button id="ambience">Ambience</button>
     <button id="mute">Mute</button>
     <select id="scene"><option>menu</option><option>game</option></select>
+    <button id="siren">Siren</button>
     <button id="thunderNear">Thunder (near)</button>
     <button id="thunderFar">Thunder (far)</button>
   </div>
@@ -101,6 +102,8 @@
   const flash = () => { document.body.style.background = '#cfd8e6'; setTimeout(() => { document.body.style.background = ''; }, 90); };
   $('thunderNear').onclick = () => { flash(); audio.thunder({ distance: 0.1, muffle: Number($('muffle').value) }); };
   $('thunderFar').onclick = () => { flash(); audio.thunder({ distance: 0.9, muffle: Number($('muffle').value) }); };
+
+  $('siren').onclick = (e) => { audio.isSirenOn() ? audio.stopSiren() : audio.startSiren(); e.target.classList.toggle('on', audio.isSirenOn()); };
 
   window.audio = audio; // for console poking and the smoke test
 </script>
