@@ -1,4 +1,4 @@
-// AI-vs-AI balance harness: node tests/balance.mjs [gamesPerCell=100]
+// AI-vs-AI balance harness: node tests/balance.mjs [gamesPerCell=40]
 // Cells: N in {1,3,6} x difficulty in {easy, medium, hard} (both sides the
 // same), plus a small Watcher-difficulty x Prisoner-difficulty cross table
 // at N=3. Seeds are deterministic. Every game runs to game over or a step
@@ -9,16 +9,19 @@ import { ARCHETYPE_ORDER, ARCHETYPES } from '../src/core/constants.js';
 import { ringOf, xy } from '../src/core/geometry.js';
 import { playToEnd } from '../src/ai/index.js';
 
-const GAMES = Math.max(1, parseInt(process.argv[2] ?? '100', 10) || 100);
+// The rings map is large; 40 games per cell keeps a full run to a few minutes.
+const DEFAULT_GAMES = 40;
+
+const GAMES = Math.max(1, parseInt(process.argv[2] ?? String(DEFAULT_GAMES), 10) || DEFAULT_GAMES);
 const CROSS_GAMES = Math.max(1, Math.round(GAMES / 4));
 const DIFFS = ['easy', 'medium', 'hard'];
 const PSKILLS = ARCHETYPE_ORDER.map((a) => ARCHETYPES[a].skill);
-const RINGS = ['A', 'B', 'C', 'D', 'P'];
+const RINGS = ['A', 'B', 'C', 'D', 'E', 'P'];
 
 function runCell(n, wd, pd, games, cellId) {
   const t0 = performance.now();
   const c = {
-    games, w: 0, p: 0, rounds: 0, reasons: {}, caught: 0, caughtRing: {}, caughtReason: {}, spotted: 0,
+    games, w: 0, p: 0, rounds: 0, reasons: {}, caught: 0, caughtRing: {}, caughtReason: {}, spotted: 0, sentBack: 0, sentRing: {}, alarms: 0,
     escapes: {}, wskill: Object.fromEntries(WATCHER_SKILL_ORDER.map((k) => [k, 0])),
     pskill: Object.fromEntries(PSKILLS.map((k) => [k, 0])), pact: {}, dread: 0, dreadN: 0, panics: 0,
     fallbacks: 0, budgetHits: 0, steps: 0, rescues: 0,
@@ -45,6 +48,8 @@ function runCell(n, wd, pd, games, cellId) {
       if (e.type === 'wskill') c.wskill[e.id]++;
       else if (e.type === 'pskill') c.pskill[e.skill]++;
       else if (e.type === 'spotted') c.spotted++;
+      else if (e.type === 'sentback') { c.sentBack++; const ring = RINGS[ringOf(...xy(e.tile))]; c.sentRing[ring] = (c.sentRing[ring] ?? 0) + 1; }
+      else if (e.type === 'alarm') c.alarms++;
       else if (e.type === 'caught') {
         c.caught++;
         const ring = RINGS[ringOf(...xy(e.tile))];
@@ -72,7 +77,7 @@ const fmt = (o) => Object.entries(o).filter(([, v]) => v).map(([k, v]) => `${k}:
 function print(label, c) {
   console.log(`\n${label}  (${c.games} games, ${(c.ms / 1000).toFixed(1)}s)`);
   console.log(`  watcher ${pct(c.w, c.games)}  prisoners ${pct(c.p, c.games)}  mean rounds ${(c.rounds / c.games).toFixed(1)}  end: ${fmt(c.reasons)}`);
-  console.log(`  spotted ${c.spotted}  caught ${c.caught} [where ${fmt(c.caughtRing)}] [gaze aimed by ${fmt(c.caughtReason)}]  rescues ${c.rescues}`);
+  console.log(`  spotted ${c.spotted}  sent back ${c.sentBack} [where ${fmt(c.sentRing)}]  captured ${c.caught} [where ${fmt(c.caughtRing)}] [gaze aimed by ${fmt(c.caughtReason)}]  alarms ${c.alarms}  rescues ${c.rescues}`);
   console.log(`  escapes: ${fmt(c.escapes)}`);
   console.log(`  watcher skills: ${fmt(c.wskill)}`);
   console.log(`  prisoner skills: ${fmt(c.pskill)}   actions: ${fmt(c.pact)}`);
