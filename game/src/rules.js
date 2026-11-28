@@ -125,6 +125,15 @@ export function createGame(map, opts = {}) {
       // which Panopticon.md's rule ("moving 2 or more spaces causes noise")
       // never allowed. Reset wherever startTurnPos is.
       stepsThisTurn: 0,
+      // Did this prisoner's last turn make noise of their own (walked 2+
+      // tiles unmuffled, or broke a window)? Read by the ONE scan that answers
+      // that turn, then cleared. This is what "lit or making noise" in the
+      // capture rule means: darkness hides you, but it does not hide you
+      // running. Before, noise only counted if you stood ON the noise mark,
+      // which you never do, so moving fast cost nothing and darkness was a
+      // complete refuge (91% of AI turns ended dark; 95% walked 2-3 tiles).
+      loud: false,
+      brokeWindowThisTurn: false,
       alive: true,
       escaped: false,
       // Turns of custody remaining. 0 === free. Held prisoners are still
@@ -785,6 +794,7 @@ export function breakWindow(game, dir) {
 
   game.brokenWindows.add(ny * game.map.size + nx);
   p.mp -= 1;
+  p.brokeWindowThisTurn = true;
   addNoise(game, nx, ny, "glass");
   pushSelfNoise(p, nx, ny);
   logMsg(game, `Glass shatters — a window breaks open.`);
@@ -832,6 +842,11 @@ export function endPrisonerTurn(game) {
   // Walking 2+ tiles this turn reveals the tile the prisoner STARTED on —
   // unless a MUFFLE was spent this turn, which is exactly what it buys.
   const noisy = turnIsNoisy(p);
+  p.loud = (noisy && !p.muffled) || !!p.brokeWindowThisTurn;
+  // The prisoner's OWN memory of where they last made noise. Theirs to know
+  // (they were there), and the best evidence they have of where the eye will
+  // turn next, since a Watcher hunts noise.
+  if (p.loud) p.lastLoud = { x: p.startTurnPos.x, y: p.startTurnPos.y, round: game.round };
   if (noisy && p.muffled) {
     logMsg(game, `Muffled — the steps leave no trace.`);
   } else if (noisy) {
@@ -849,6 +864,10 @@ export function endPrisonerTurn(game) {
 export function rotateWatcher(game, delta) {
   if (game.turn !== "Watcher" || game.status !== "playing") return { ok: false };
   if (game.watcher.rotatedThisTurn) return { ok: false, reason: "already-rotated" };
+  // Where the eye was looking when this turn began: what a loud runner is
+  // judged against (see loudSeenFrom). Only one rotation a turn, so the
+  // facing just before it IS the turn's starting facing.
+  game.watcher.turnStartFacing = game.watcher.facing;
   game.watcher.facing = (game.watcher.facing + delta + 4) % 4;
   game.watcher.rotatedThisTurn = true;
   logMsg(game, `Watcher turns to face ${DIRS[game.watcher.facing]}.`, { watcherOnly: true });
@@ -1205,11 +1224,30 @@ export function setBluff(game, dir) {
 //  - medium: lit OR standing on a fresh noise tile (original rule).
 //  - hard:   lit OR noise on/adjacent (within 1 tile) — sound alone can
 //            doom you if you're careless nearby, not just on the exact tile.
-export function isExposed(game, x, y, difficulty) {
+export function isExposed(game, x, y, difficulty, prisoner = null) {
   if (isLit(game, x, y)) return true;
   if (difficulty === "easy") return false;
+  // Making noise: a prisoner whose turn just made noise is exposed to the
+  // scan that answers it, lit or not (see the `loud` field) — but only where
+  // the eye was ALREADY looking when its turn began. It cannot hear you and
+  // spin round to catch you in the same breath: measured that way, noise both
+  // revealed and punished the same act (60% of loud turns were caught,
+  // medium escape fell to 7%). This way the Watcher chooses: hold its aim to
+  // catch runners there, or turn toward the noise and let this turn's go.
+  if (prisoner && prisoner.loud && loudSeenFrom(game, x, y)) return true;
   if (difficulty === "hard") return noiseNear(game, x, y, 1);
   return noiseAt(game, x, y); // medium (default)
+}
+
+// Was this tile inside the wedge the eye held when its turn began? (Wide
+// Scan widens that too.) Outside a Watcher turn there is no "start", so the
+// current facing stands in, which keeps previews honest.
+function loudSeenFrom(game, x, y) {
+  const w = game.watcher;
+  // turnStartFacing is set only when the eye rotates this turn; unrotated,
+  // the current facing is where it started.
+  const dir = w.turnStartFacing != null ? w.turnStartFacing : w.facing;
+  return w.wideScan ? inWatcherGazeWide(game, dir, x, y) : inWatcherGaze(game, dir, x, y);
 }
 
 function noiseNear(game, x, y, radius) {
@@ -1239,7 +1277,7 @@ export function watcherScan(game, difficulty = "medium") {
     // why it is counted in turns rather than rounds.
     if (p.graceTurns > 0) continue;
     if (!inGaze(game, dir, p.x, p.y)) continue;
-    if (isExposed(game, p.x, p.y, difficulty)) {
+    if (isExposed(game, p.x, p.y, difficulty, p)) {
       seize(game, p, "gaze");
       caught = p;
       // Where and when the gaze took someone. PUBLIC by construction — the
@@ -1274,6 +1312,10 @@ export function endWatcherTurn(game) {
   // After the guards move, so a seizure they make this turn is included.
   game.watcher.lastAnnouncements = game.watcher.announcements;
   game.watcher.announcements = [];
+  // A loud turn is answered by exactly one scan: this one. The companions'
+  // turns that follow are not, or one dash would be punished three times.
+  for (const q of game.prisoners) q.loud = false;
+  game.watcher.turnStartFacing = null;
   // Tick every skill cooldown down one Watcher turn.
   for (const k of Object.keys(game.watcher.skills)) {
     if (game.watcher.skills[k] > 0) game.watcher.skills[k] -= 1;
@@ -1295,6 +1337,7 @@ export function endWatcherTurn(game) {
   p.mp = MP_PER_TURN;
   p.startTurnPos = { x: p.x, y: p.y };
   p.stepsThisTurn = 0;
+  p.brokeWindowThisTurn = false;
   p.selfNoise = []; // "erased when the Watcher's turn begins" — gone by next turn
   p.muffled = false; // one turn only
   game.turn = "Prisoner";

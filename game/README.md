@@ -51,7 +51,9 @@ Touch buttons and gamepads (D-pad/stick, A, LB/RB, face buttons) also work.
   marker* on the tile you started from. **Glass** always makes noise.
 - The Watcher can only **rotate 90°/turn** and may **bluff** a second direction
   to spread paranoia. On scanning, a prisoner inside the *true* 90° gaze wedge
-  who is **lit or making noise** is **captured**.
+  who is **lit or making noise** is **captured**. Making noise (walking 2+
+  tiles) only counts where the eye was already looking when its turn began:
+  it cannot hear you and turn to catch you in the same breath.
 - **Doors** open silently (1 move). **Switches** toggle nearby **lights**
   (dark = safe, lit = exposed). Reach the **gate** in the outer ring to escape.
 - Fairness rails: the Watcher never sees prisoners directly; the first round is a

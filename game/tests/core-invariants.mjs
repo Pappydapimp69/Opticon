@@ -134,6 +134,9 @@ section("light is blocked by walls");
     g2.map.objects[yy][xx + i] = OBJ.NONE;
   }
   g2.map.lights.push({ x: xx, y: yy, group: 997, radius: 3 });
+  // Only this lamp: a real lamp on the map could light the far tile on its own
+  // and make "not beyond the radius" fail for a reason the check is not about.
+  for (const l of g2.map.lights) g2.lightState[l.group] = false;
   g2.lightState[997] = true;
   check(isLit(g2, xx + 3, yy), "a lamp lights out to its radius");
   check(!isLit(g2, xx + 5, yy), "and not beyond it, with clear line the whole way");

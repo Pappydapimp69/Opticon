@@ -39,7 +39,7 @@ import { Audio } from "./audio.js";
 import { UI } from "./ui.js";
 import { Tutorial, LESSONS } from "./tutorial.js";
 
-const BUILD = "beta-0.62.0";
+const BUILD = "beta-0.63.0";
 
 // AI companions: single-player modes field a small GROUP of prisoners (the
 // design doc's "Population Scaling" — more prisoners means more paranoia,
@@ -819,8 +819,16 @@ function updateCommitButton() {
   const g = app.game;
   if (!g) return;
   if (g.turn === "Prisoner") {
-    btn.textContent = app.stagedPath.length ? "Commit Move" : "End Turn";
+    // Say BEFORE committing that the walk will be loud: 2+ tiles in a turn
+    // (counting steps already taken) is exposed to the eye where it already
+    // looks, so the choice has to be visible while it is still a choice.
+    const p = g.prisoners[g.activePrisoner];
+    const loud = app.stagedPath.length && p && !p.muffled && exposureTier() !== "easy" &&
+      (p.stepsThisTurn || 0) + app.stagedPath.length >= 2;
+    btn.textContent = app.stagedPath.length ? (loud ? "Commit · Loud" : "Commit · Quiet") : "End Turn";
+    btn.classList.toggle("loud", !!loud);
   } else {
+    btn.classList.remove("loud");
     btn.textContent = hasStagedRotation() ? "Commit Turn" : "Scan & End Turn";
   }
 }
@@ -2252,7 +2260,11 @@ function updateDangerVignette() {
   if (app.running && !app.cutsceneActive && g && !isOver(g) && shouldShowPrisoner()) {
     const p = g.prisoners[humanPrisonerIndex()];
     if (p && p.alive && !p.escaped) {
-      danger = isExposed(g, p.x, p.y, exposureTier());
+      // Lit, or loud: either the committed loudness the next scan will read,
+      // or a walk in progress that has already reached two steps.
+      const walkingLoud = g.turn === "Prisoner" && g.activePrisoner === humanPrisonerIndex() &&
+        turnIsNoisy(p) && !p.muffled && exposureTier() !== "easy";
+      danger = isExposed(g, p.x, p.y, exposureTier(), p) || walkingLoud;
     }
   }
   vignette.classList.toggle("danger", danger);

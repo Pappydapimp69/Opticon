@@ -1,5 +1,5 @@
 // Node test harness for Opticon core logic. Run: node game/tests/logic.test.mjs
-import { generateMap, computeGridSize, classifyRadius, TILE, OBJ, makeRng, MAP_DEFAULTS, ITEM_KINDS, ITEM_INFO, GATE_POST_CLEARANCE } from "../src/map.js";
+import { generateMap, computeGridSize, classifyRadius, TILE, OBJ, makeRng, MAP_DEFAULTS, ITEM_KINDS, ITEM_INFO, GATE_POST_CLEARANCE, DIR_VEC } from "../src/map.js";
 import {
   createGame,
   setBluff,
@@ -1290,6 +1290,76 @@ section("the building: walled rings, crossed only at openings, every tile reacha
   ok(unreachable === 0, `every spawn, door, switch, item and gate can be reached (${unreachable} not)`);
   ok(wallRingsOk === maps, `every map has its three wall rings (${wallRingsOk}/${maps})`);
   ok(doorsTotal > maps && doorsInWalls === doorsTotal, `every door stands in a wall (${doorsInWalls}/${doorsTotal})`);
+}
+
+
+section("making noise: a loud turn is exposed to the scan that answers it, where the eye already looked");
+{
+  const m = generateMap(4);
+  // A dark, plain floor tile with two more plain tiles straight ahead.
+  const setup = (difficulty) => {
+    const g = createGame(m, { graceRounds: 0 });
+    for (const l of m.lights) g.lightState[l.group] = false; // all dark
+    const p = g.prisoners[0];
+    let spot = null;
+    for (let y = 2; y < m.size - 2 && !spot; y++) for (let x = 2; x < m.size - 2 && !spot; x++) {
+      for (let d = 0; d < 4 && !spot; d++) {
+        const ok3 = [0, 1, 2].every((i) => {
+          const tx = x + DIR_VEC[d].dx * i, ty = y + DIR_VEC[d].dy * i;
+          return isWalkable(g, tx, ty) && m.objects[ty][tx] === OBJ.NONE;
+        });
+        if (ok3 && quadrantOf(g, x, y) === quadrantOf(g, x + DIR_VEC[d].dx * 2, y + DIR_VEC[d].dy * 2)) spot = { x, y, d };
+      }
+    }
+    p.x = spot.x; p.y = spot.y; p.startTurnPos = { x: spot.x, y: spot.y };
+    const q = quadrantOf(g, spot.x, spot.y);
+    g.watcher.facing = q;
+    return { g, p, spot, q, difficulty };
+  };
+  const scanAfter = (g, diff, rotateBy = 0) => {
+    endPrisonerTurn(g);
+    if (rotateBy) rotateWatcher(g, rotateBy);
+    const r = watcherScan(g, diff);
+    return r.caught;
+  };
+
+  const loud = setup("medium");
+  moveActivePrisoner(loud.g, loud.spot.d); moveActivePrisoner(loud.g, loud.spot.d);
+  ok(!isLit(loud.g, loud.p.x, loud.p.y), "sanity: the runner ends in the dark");
+  ok(!!scanAfter(loud.g, "medium"), "medium: two steps in the dark, inside the eye's wedge, is caught");
+
+  const quiet = setup("medium");
+  moveActivePrisoner(quiet.g, quiet.spot.d);
+  ok(!scanAfter(quiet.g, "medium"), "medium: one quiet step in the dark is not caught");
+
+  const easy = setup("easy");
+  moveActivePrisoner(easy.g, easy.spot.d); moveActivePrisoner(easy.g, easy.spot.d);
+  ok(!scanAfter(easy.g, "easy"), "easy: noise alone never catches (only light does)");
+
+  const turned = setup("medium");
+  turned.g.watcher.facing = (turned.q + 1) % 4; // looking elsewhere at turn start
+  moveActivePrisoner(turned.g, turned.spot.d); moveActivePrisoner(turned.g, turned.spot.d);
+  ok(!scanAfter(turned.g, "medium", -1), "the eye cannot turn toward the noise and catch the runner in the same turn");
+
+  const muff = setup("medium");
+  muff.p.muffled = true;
+  moveActivePrisoner(muff.g, muff.spot.d); moveActivePrisoner(muff.g, muff.spot.d);
+  ok(!scanAfter(muff.g, "medium"), "a Muffle makes two steps quiet");
+
+  const once = setup("medium");
+  once.p.graceTurns = 1; // survive the answering scan, then check the flag is gone
+  moveActivePrisoner(once.g, once.spot.d); moveActivePrisoner(once.g, once.spot.d);
+  endPrisonerTurn(once.g); watcherScan(once.g, "medium"); endWatcherTurn(once.g);
+  ok(once.g.prisoners.every((q) => !q.loud), "a loud turn is answered by one scan only");
+  ok(!!once.p.lastLoud, "the prisoner remembers where they last made noise");
+
+  // The AI reads its own noise as evidence of where the eye will look.
+  const ai = createGame(m);
+  const ap = ai.prisoners[0];
+  ap.lastLoud = { x: ap.x, y: ap.y, round: ai.round };
+  prisonerAITurn(ai, makeRng(3), "medium");
+  const qa = quadrantOf(ai, ap.lastLoud.x, ap.lastLoud.y);
+  ok(ap.gazeBelief[qa] > 0.3, `a medium AI expects the eye where it last made noise (${ap.gazeBelief[qa].toFixed(2)})`);
 }
 
 // --- Summary --------------------------------------------------------------

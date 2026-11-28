@@ -570,3 +570,6 @@ html, body {
 .lesson-chip.done::after { content: " ✓"; color: var(--exit); }
 .lesson-chip.sel { border-color: var(--exit); background: rgba(89,247,166,0.12); }
 .lesson-chip:hover { background: rgba(255,255,255,0.09); }
+
+/* A planned walk of 2+ tiles is loud (exposed where the eye already looks). */
+#commitBtn.loud { border-color: var(--watcher); color: var(--watcher); }

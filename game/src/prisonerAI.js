@@ -92,6 +92,15 @@ function updateGazeBelief(game, p, tune) {
     for (const d of publicClaims(game)) b[d] += tune.trustClaim;
   }
 
+  // The eye hunts noise. If this prisoner made noise on their last turn, the
+  // Watcher has had it to aim at since: weight the facings that cover it.
+  // Their own memory (p.lastLoud), never the noise list the Watcher sees.
+  if (p.lastLoud && tune.trustNoise > 0 && game.round - p.lastLoud.round <= game.prisoners.length) {
+    for (let d = 0; d < 4; d++) {
+      if (inWatcherGaze(game, d, p.lastLoud.x, p.lastLoud.y)) b[d] += tune.trustNoise;
+    }
+  }
+
   // A companion just died in a wedge. That wedge contained the gaze one turn
   // ago; after the spread above, it still probably does.
   const caught = game.lastCaught;
@@ -212,9 +221,9 @@ export const PRISONER_SKILL = Object.freeze({
   // tier separation for a 2-3pt lever, which is the wrong way round.
   //
   // Set to 0 because that is what it already does. See T29.
-  easy:   { caution: 1.01, dawdle: 0.6, useItems: false, riskAversion: 0,  trustClaim: 0, trustEvidence: 0.3 },
-  medium: { caution: 0.55, dawdle: 0.4, useItems: true,  riskAversion: 5,  trustClaim: 0.35, trustEvidence: 0.9 },
-  hard:   { caution: 0.34, dawdle: 0.0, useItems: true,  riskAversion: 9,  trustClaim: 0.0, trustEvidence: 1.4 },
+  easy:   { caution: 1.01, dawdle: 0.6, useItems: false, riskAversion: 0,  trustClaim: 0, trustEvidence: 0.3, quietRisk: null, trustNoise: 0 },
+  medium: { caution: 0.55, dawdle: 0.4, useItems: true,  riskAversion: 5,  trustClaim: 0.35, trustEvidence: 0.9, quietRisk: 0.45, trustNoise: 0.8 },
+  hard:   { caution: 0.34, dawdle: 0.0, useItems: true,  riskAversion: 9,  trustClaim: 0.0, trustEvidence: 1.4, quietRisk: 0.3, trustNoise: 1.2 },
 });
 // How far off-route the AI will detour to grab a pickup. MEASURED, not
 // guessed: at 3 the balance sim's escape rate fell consistently (41/34/13%
@@ -433,6 +442,17 @@ export function prisonerAITurn(game, rng = Math.random, skill = "medium") {
     // If stepping there would strand us on a dangerous tile AND we've already
     // moved (so we can safely stop without wasting the turn), hold position —
     // unless we've committed, in which case danger no longer holds us back.
+    // Quiet or fast. A second step makes the turn loud, and a loud prisoner is
+    // exposed to the next scan even in the dark. So before it, ask where the
+    // eye probably is (this prisoner's belief, never the truth) and stay at
+    // one quiet step if the walk would end where it is likely looking.
+    // `quietRisk` is the tier's nerve; easy prisoners never hold back.
+    if (!committed && tune.quietRisk != null && stepsThisTurn === 1 && !p.muffled) {
+      const end = path[Math.min(p.mp, path.length - 1)];
+      const nearExit = Math.abs(end.x - exit.x) + Math.abs(end.y - exit.y) === 0;
+      if (!nearExit && gazeRisk(game, belief, end.x, end.y) >= tune.quietRisk) break;
+    }
+
     if (!committed && rng() < tune.caution) {
       const endsDangerous = dangerous(game, next.x, next.y, belief, tune.caution);
       const nearExit = Math.abs(p.x - exit.x) + Math.abs(p.y - exit.y) <= 2;
