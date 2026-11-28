@@ -39,7 +39,7 @@ import { Audio } from "./audio.js";
 import { UI } from "./ui.js";
 import { Tutorial, LESSONS } from "./tutorial.js";
 
-const BUILD = "beta-0.60.0";
+const BUILD = "beta-0.61.0";
 
 // AI companions: single-player modes field a small GROUP of prisoners (the
 // design doc's "Population Scaling" — more prisoners means more paranoia,

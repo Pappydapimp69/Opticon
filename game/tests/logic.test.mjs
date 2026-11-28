@@ -1,5 +1,5 @@
 // Node test harness for Opticon core logic. Run: node game/tests/logic.test.mjs
-import { generateMap, computeGridSize, classifyRadius, TILE, OBJ, makeRng, MAP_DEFAULTS, ITEM_KINDS, ITEM_INFO } from "../src/map.js";
+import { generateMap, computeGridSize, classifyRadius, TILE, OBJ, makeRng, MAP_DEFAULTS, ITEM_KINDS, ITEM_INFO, GATE_POST_CLEARANCE } from "../src/map.js";
 import {
   createGame,
   setBluff,
@@ -32,6 +32,7 @@ import {
   hasLineOfSight,
   moveGuards,
   GUARD_SIGHT_RANGE,
+  GUARD_SIGHT,
   GUARD_ACTION_POINTS,
   CUSTODY_TURNS,
   GUARD_CAPTURE_COST,
@@ -1208,6 +1209,28 @@ section("public announcements: what the yard hears survives the Watcher's turn; 
   ok(g.watcher.announcements.length === 0, "the live list is emptied for the next Watcher turn");
   endPrisonerTurn(g); endWatcherTurn(g);
   ok(g.watcher.lastAnnouncements.length === 0, "a quiet Watcher turn leaves no stale announcement");
+}
+
+
+section("no guard post stands at the gate (checked on the finished map)");
+{
+  let close = 0, outOfQuadrant = 0, unreachable = 0, maps = 0;
+  for (let i = 0; i < 120; i++) {
+    const m = generateMap((i * 2654435761) >>> 0 || 1, { ...MAP_DEFAULTS, prisonerCount: 3 });
+    const g = createGame(m, { prisoners: m.spawns });
+    m.guardPosts.forEach((p, q) => {
+      // The behaviour, not the constant: a guard idling at its post must not
+      // see the gate or any square next to it (it sees GUARD_SIGHT around).
+      if (Math.max(Math.abs(p.x - m.exit.x), Math.abs(p.y - m.exit.y)) <= GUARD_SIGHT + 1) close++;
+      if (quadrantOf(g, p.x, p.y) !== q) outOfQuadrant++;
+      if (!bfsPath(m, p.x, p.y, m.exit.x, m.exit.y, null)) unreachable++;
+    });
+    maps++;
+  }
+  ok(close === 0, `no idle guard at a post can see the gate or a square beside it (${close} posts too close across ${maps} maps)`);
+  ok(GATE_POST_CLEARANCE > GUARD_SIGHT + 1, "the generator's clearance is wider than a guard's sight plus one");
+  ok(outOfQuadrant === 0, `every post stays in its own quadrant (${outOfQuadrant} out)`);
+  ok(unreachable === 0, `guards can still walk from every post to the gate (${unreachable} cut off)`);
 }
 
 // --- Summary --------------------------------------------------------------

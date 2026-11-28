@@ -248,10 +248,24 @@ export function generateMap(seed = 1, cfg = MAP_DEFAULTS) {
   // per cardinal side, symmetric by construction (same as the panopticon's
   // ring layout), at the outer edge so dispatched guards have real ground
   // to cover before reaching the interior.
+  //
+  // The gate also sits at the outer edge of a cardinal side, so on the gate's
+  // side the post landed beside it on every map (196 of 200 seeds adjacent, 2
+  // on the gate tile itself). A guard sees one square and spends nothing while
+  // it has no noise to chase, so one dispatch there parked a guard on the exit
+  // for the rest of the game. Checked against the gate the generator actually
+  // placed (opticon#E16: validate against the finished world, not the plan),
+  // that post slides along the edge, away from the gate, still in its quadrant.
   const guardPosts = DIR_VEC.map(({ dx, dy }) => {
     const r = Math.floor(size / 2) - 2;
     let x = Math.max(1, Math.min(size - 2, c + dx * r));
     let y = Math.max(1, Math.min(size - 2, c + dy * r));
+    if (Math.max(Math.abs(x - exit.x), Math.abs(y - exit.y)) < GATE_POST_CLEARANCE) {
+      const px = dy !== 0 ? 1 : 0, py = dx !== 0 ? 1 : 0; // along the edge
+      const away = (x - exit.x) * px + (y - exit.y) * py >= 0 ? 1 : -1;
+      x = Math.max(1, Math.min(size - 2, x + px * away * (GATE_POST_CLEARANCE + 1)));
+      y = Math.max(1, Math.min(size - 2, y + py * away * (GATE_POST_CLEARANCE + 1)));
+    }
     const found = nearestFloor(tiles, objects, size, x, y);
     if (found) { x = found.x; y = found.y; }
     return { x, y };
@@ -419,6 +433,15 @@ function addBoundaryDoors(tiles, objects, ring, size, c, cfg, rng) {
     }
   }
 }
+
+// How far (in squares, Chebyshev) a guard post must stand from the gate.
+// 3 is the smallest distance at which a guard idling at its post (sight 1)
+// cannot see the gate or any square beside it. Measured over 150 AI-vs-AI
+// games a tier, guards camped at the gate had been making many last-step
+// captures: escape went 74/53/25% (easy/medium/hard) with the post beside the
+// gate, 77/67/40% at 3, 83/79/57% at 6. 3 removes the camping and keeps the
+// most of the guards' reach; set it to 0 to restore the old placement.
+export const GATE_POST_CLEARANCE = 3;
 
 function placeExit(tiles, objects, ring, size, c, cfg, rng) {
   // Exit sits on the outer edge of the outermost ring, on a random cardinal side.
