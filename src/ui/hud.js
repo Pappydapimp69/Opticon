@@ -37,10 +37,13 @@ export function updateHud(hud, ctrl) {
   const top = hud.querySelector('.top');
   const phaseEl = top.querySelector('.phase'), roundEl = top.querySelector('.round'), escEl = top.querySelector('.esc-count');
   const turnP = v.turnPid !== null ? v.prisoners[v.turnPid] : null;
-  phaseEl.textContent = v.phase === 'watcher' ? 'The Watcher' : v.phase === 'over' ? 'Morning' : `Prisoners · ${turnP ? turnP.name : ''}`;
-  roundEl.textContent = `Round ${v.round}/${v.dawn} · ${skyFor(v.seed, v.round).label}`;
+  phaseEl.textContent = v.phase === 'watcher' ? 'Watcher' : v.phase === 'over' ? 'Morning' : `${turnP ? turnP.name : 'Prisoners'}'s move`;
+  const sky = skyFor(v.seed, v.round);
+  roundEl.textContent = `R${v.round}/${v.dawn} · ${sky.id[0].toUpperCase() + sky.id.slice(1)}`;
+  roundEl.title = `Round ${v.round} of ${v.dawn} (dawn ends the night) · ${sky.label}`;
   const escaped = v.prisoners.filter((p) => p.status === 'escaped').length;
-  escEl.textContent = `Out ${escaped}/${v.need}`;
+  escEl.textContent = `${escaped}/${v.need} out`;
+  escEl.title = `${escaped} escaped; ${v.need} must escape to win`;
 
   const left = hud.querySelector('.left'), panel = hud.querySelector('.panel');
   if (role === 'watcher') {
@@ -87,7 +90,7 @@ function prisonerPanel(v, ctrl) {
     </div>
     <div class="row">${gaits} ${g('LB/RB', '')}</div>
     <div class="row"><span class="label">Items</span> ${items}</div>
-    ${moveRow}${targeting}${choose}
+    ${moveRow}${exitLine(ctrl)}${targeting}${choose}
     <div class="actions">${inter}${skillBtn}
       <button class="btn" data-act="steady" ${p.moved || p.acted ? 'disabled' : ''} title="Calm down: −2 Dread, ends your turn">Steady</button>
       <button class="btn" data-act="undo" ${ctrl.canUndo() ? '' : 'disabled'}>${g('B', 'Z')} Undo</button>
@@ -95,6 +98,14 @@ function prisonerPanel(v, ctrl) {
     </div>
     <div class="msg ${ctrl.ui.msgErr ? 'err' : ''}">${esc(ctrl.ui.msg || '')}</div>
     ${hintLine(ctrl)}`;
+}
+
+function exitLine(ctrl) {
+  const NEED = { keycard: 'a keycard', smash: 'a window smash', crowbar: 'a crowbar', lock: 'a lock opened (lockpick, keycard, Tinker or Brute)' };
+  const on = ctrl.guideOn !== false;
+  const gd = on ? ctrl.exitGuide() : null;
+  const text = !on ? 'Exit guide off' : gd ? `Nearest exit: <b>${esc(gd.exit.label)}</b>, about ${gd.steps} moves${gd.needs.length ? ` · needs ${gd.needs.map((n) => `${NEED[n.need]} ${n.have ? '✓' : '<span style="color:#ffb4ae">(find one)</span>'}`).join(', ')}` : ' · open'}` : 'No way out from here yet.';
+  return `<div class="row"><span class="status" style="color:#9fe0c2">⇡</span><span class="msg" style="flex:1;color:var(--ink)">${text}</span><button class="btn small ${on ? 'on' : ''}" data-act="guide">Guide ${on ? 'on' : 'off'}</button></div>`;
 }
 
 function hintLine(ctrl) {

@@ -207,6 +207,9 @@ export class Renderer {
     // Night: everything sits in darkness except what some light reaches.
     this.drawDarkness(ctx, view, role, ui, tc, ts, t, tcx, tcy);
     if (role !== 'watcher' && view.floorItems) this.drawItemGlints(ctx, view, tc, ts, t);
+    this.drawDoorMarks(ctx, view, tc, ts);
+    if (ui.guide) this.drawGuide(ctx, ui.guide, tc, ts, t);
+    if (ui.exits) this.drawExits(ctx, ui.exits, tc, ts, t);
     if (role === 'watcher') this.drawWatcherIntel(ctx, view, ui, tc, ts, t);
 
     // the eye's wedge preview (watcher only) and cast animations
@@ -229,6 +232,7 @@ export class Renderer {
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(m.text, cx, cy);
     }
 
+    if (ui.exits) this.drawExitArrows(ctx, ui.exits, tc, ts);
     this.drawCompass(ctx, tcx, tcy, ts, role);
     if (!this.reduced) this.drawRain(ctx, t);
   }
@@ -326,6 +330,101 @@ export class Renderer {
       else { grd.addColorStop(0, `rgba(205,225,255,${0.55 * fe})`); grd.addColorStop(1, 'rgba(205,225,255,0)'); }
       g.fillStyle = grd; g.fill();
     }
+  }
+
+  /** Doors stay readable in the dark: a coloured frame by state. */
+  drawDoorMarks(ctx, view, tc, ts) {
+    const map = view.map;
+    for (const [k, d] of Object.entries(view.doors)) {
+      const i = +k, tt = map.type[i];
+      if (tt === T.SEWER || tt === T.GATE || tt === T.CHUTE) continue; // exits get their own beacon
+      const [x, y] = tc(i);
+      const sealed = d.sealedUntil >= view.round;
+      const col = sealed ? '#e0574f' : d.locked ? '#e2c27a' : d.open ? '#7fc8a9' : '#c99a5b';
+      const cell = tt === T.BARDOOR;
+      ctx.save();
+      ctx.strokeStyle = col; ctx.globalAlpha = cell && !d.locked && !sealed ? 0.55 : 0.95;
+      ctx.lineWidth = Math.max(1.5, ts * (cell ? 0.06 : 0.1));
+      const r = ts * 0.44;
+      ctx.beginPath(); ctx.rect(x - r, y - r, r * 2, r * 2); ctx.stroke();
+      if (!cell || d.locked) {
+        ctx.fillStyle = col; ctx.globalAlpha = 1;
+        if (d.locked) drawPadlock(ctx, x, y, ts * 0.9, col);
+        else if (!d.open) { ctx.beginPath(); ctx.arc(x + ts * 0.18, y, Math.max(1.5, ts * 0.06), 0, 6.3); ctx.fill(); }
+      }
+      ctx.restore();
+    }
+    for (let i = 0; i < map.type.length; i++) {
+      if (map.type[i] !== T.WINDOW || map.perimWindows.includes(i)) continue;
+      const [x, y] = tc(i);
+      ctx.strokeStyle = view.windows[i] ? 'rgba(127,200,169,0.9)' : 'rgba(127,170,210,0.9)'; ctx.lineWidth = Math.max(1.5, ts * 0.08);
+      ctx.setLineDash([ts * 0.12, ts * 0.08]); ctx.strokeRect(x - ts * 0.42, y - ts * 0.42, ts * 0.84, ts * 0.84); ctx.setLineDash([]);
+    }
+  }
+
+  /** Exit beacons with a label of what each one needs. */
+  drawExits(ctx, exits, tc, ts, t) {
+    const NEED = { keycard: 'keycard', smash: 'smash it', crowbar: 'crowbar', lock: 'locked' };
+    for (const e of exits) {
+      const [x, y] = tc(e.tile);
+      const pulse = 0.5 + 0.5 * Math.sin(t / 380 + e.tile);
+      const open = !e.need;
+      const col = open ? '#7fc8a9' : '#f3d892';
+      ctx.save();
+      const g = ctx.createRadialGradient(x, y, 0, x, y, ts * 1.6);
+      g.addColorStop(0, open ? `rgba(127,200,169,${0.45 + 0.25 * pulse})` : `rgba(243,216,146,${0.3 + 0.2 * pulse})`); g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, ts * 1.6, 0, 6.3); ctx.fill();
+      ctx.strokeStyle = col; ctx.lineWidth = Math.max(2, ts * 0.1);
+      ctx.beginPath(); ctx.arc(x, y, ts * (0.48 + 0.08 * pulse), 0, 6.3); ctx.stroke();
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.moveTo(x, y - ts * 0.26); ctx.lineTo(x + ts * 0.2, y); ctx.lineTo(x + ts * 0.07, y); ctx.lineTo(x + ts * 0.07, y + ts * 0.24);
+      ctx.lineTo(x - ts * 0.07, y + ts * 0.24); ctx.lineTo(x - ts * 0.07, y); ctx.lineTo(x - ts * 0.2, y); ctx.closePath(); ctx.fill();
+      if (ts >= 14) {
+        const label = `EXIT · ${e.label}${e.need ? ` (${NEED[e.need]})` : ''}`;
+        ctx.font = `700 ${Math.max(10, Math.min(15, ts * 0.34))}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        const w = ctx.measureText(label).width + 10, ly = y - ts * 0.95;
+        ctx.fillStyle = 'rgba(6,8,11,0.85)'; ctx.fillRect(x - w / 2, ly - 9, w, 18);
+        ctx.fillStyle = open ? '#9fe0c2' : '#f3d892'; ctx.fillText(label, x, ly + 0.5);
+      }
+      ctx.restore();
+    }
+  }
+
+  /** When zoomed in, arrows at the board edge point toward exits that are off screen. */
+  drawExitArrows(ctx, exits, tc, ts) {
+    const a = this.area, pad = 22;
+    const cx = a.x + a.w / 2, cy = a.y + a.h / 2;
+    const placed = [];
+    for (const e of exits) {
+      const [x, y] = tc(e.tile);
+      if (x >= a.x && x <= a.x + a.w && y >= a.y && y <= a.y + a.h) continue;
+      const dx = x - cx, dy = y - cy;
+      const k = Math.min((a.w / 2 - pad) / Math.abs(dx || 1e-6), (a.h / 2 - pad) / Math.abs(dy || 1e-6));
+      const ax = cx + dx * k, ay = cy + dy * k, ang = Math.atan2(dy, dx);
+      ctx.save(); ctx.translate(ax, ay); ctx.rotate(ang);
+      ctx.fillStyle = e.need ? 'rgba(243,216,146,0.9)' : 'rgba(127,200,169,0.95)';
+      ctx.beginPath(); ctx.moveTo(12, 0); ctx.lineTo(-8, -9); ctx.lineTo(-4, 0); ctx.lineTo(-8, 9); ctx.closePath(); ctx.fill();
+      ctx.restore();
+      ctx.font = '700 11px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const w = ctx.measureText(e.label).width + 8;
+      const lx = ax - Math.cos(ang) * 22;
+      let ly = ay - Math.sin(ang) * 22;
+      while (placed.some((q) => Math.abs(q.x - lx) < (q.w + w) / 2 && Math.abs(q.y - ly) < 17)) ly += ly < cy ? 18 : -18;
+      placed.push({ x: lx, y: ly, w });
+      ctx.fillStyle = 'rgba(6,8,11,0.8)'; ctx.fillRect(lx - w / 2, ly - 8, w, 16);
+      ctx.fillStyle = e.need ? '#f3d892' : '#9fe0c2'; ctx.fillText(e.label, lx, ly);
+    }
+  }
+
+  /** A faint dotted route from the active prisoner to the nearest exit. */
+  drawGuide(ctx, guide, tc, ts, t) {
+    if (!guide.tiles.length) return;
+    const pts = [tc(guide.from), ...guide.tiles.map((i) => tc(i))];
+    ctx.save();
+    ctx.strokeStyle = 'rgba(127,200,169,0.6)'; ctx.lineWidth = Math.max(1.5, ts * 0.07);
+    ctx.setLineDash([ts * 0.12, ts * 0.22]); ctx.lineDashOffset = -t / 60; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(...pts[0]); for (const q of pts.slice(1)) ctx.lineTo(...q); ctx.stroke();
+    ctx.restore();
   }
 
   /** Items keep a faint glint in the dark so they can be found. */

@@ -4,7 +4,7 @@ import { attachInput, onIntent, isPadHeld, isKeyHeld, lastDevice } from './input
 import { Renderer } from './render/renderer.js';
 import { startSplash } from './ui/splash.js';
 import { applyLayout, boardRect } from './ui/layout.js';
-import { settings } from './ui/settings.js';
+import { settings, saveSettings } from './ui/settings.js';
 import { setFocusRoot, moveFocus, activateFocus, focused } from './ui/focus.js';
 import { buildHud, updateHud } from './ui/hud.js';
 import { menuScreen, setupScreen, settingsScreen, howtoScreen, pauseModal, gateScreen, resultsScreen } from './ui/screens.js';
@@ -234,6 +234,7 @@ function onHudClick(e) {
     case 'recenter': renderer.toggleOverview(); break;
     case 'move': commitMove(); break;
     case 'clearPlan': ctrl.clearPlan(); break;
+    case 'guide': settings.exitGuide = settings.exitGuide === false; saveSettings(); break;
     case 'gait': ctrl.do({ type: 'gait', gait: arg }); break;
     case 'interact': { const o = ctrl.interactions()[+arg]; if (o) ctrl.do(o.a); break; }
     case 'skill': prisonerSkill(); break;
@@ -485,7 +486,7 @@ function frame(t) {
   if (S.gate && !(isPadHeld(0) || isKeyHeld('Space') || isKeyHeld('Enter')) && lastDevice() !== 'touch' && lastDevice() !== 'pointer') S.gate.holdCancel();
   if (!ctrl) { if (S.mode !== 'splash') renderer.draw({ view: null }); return; }
   ctrl.update(t);
-  if (S.dirty && S.hud) { updateHud(S.hud, ctrl); S.dirty = false; }
+  if (S.dirty && S.hud) { ctrl.guideOn = settings.exitGuide !== false; updateHud(S.hud, ctrl); S.dirty = false; }
   const role = ctrl.role();
   let v = ctrl.prevView;
   if (S.reveal) v = viewFor(ctrl.game, 'prisoners');
@@ -528,6 +529,8 @@ function frame(t) {
   }
   S.beams = S.beams.filter((b) => t < b.t0 + b.dur);
   ui.beams = S.beams;
+  if (!S.reveal) ui.exits = ctrl.exits();
+  if (role === 'prisoners' && ctrl.humanCanAct() && settings.exitGuide !== false && !S.reveal) ui.guide = guideFor(ctrl);
   renderer.draw({ view: v, role: S.reveal ? 'prisoners' : role, ui, t });
   // Dread vignette & heartbeat for the human prisoner on the clock
   if (S.vignette) {
@@ -544,6 +547,14 @@ function frame(t) {
   }
 }
 requestAnimationFrame(frame);
+
+function guideFor(ctrl) {
+  const p = ctrl.me();
+  if (!p) return null;
+  const key = `${p.tile}:${ctrl.game.s.round}:${ctrl.game.s.events.length}`;
+  if (S.guideKey !== key) { S.guideKey = key; S.guide = ctrl.exitGuide(); }
+  return S.guide;
+}
 
 /** Music tension from what this viewer knows: dawn approaching, hunts, captures, lockdowns, Dread. */
 function tension(v, role) {

@@ -292,6 +292,74 @@ export class Controller {
     return true;
   }
 
+  // ---------- exit guide (architecture and door state are public to prisoners) ----------
+  /** Every exit with what it still needs. */
+  exits() {
+    const { map, s } = this.game;
+    const out = [];
+    const gate = s.doors[map.gate];
+    if (map.gate >= 0) out.push({ tile: map.gate, kind: 'gate', label: 'Gate', need: gate.locked ? 'keycard' : null });
+    for (const w of map.perimWindows) out.push({ tile: w, kind: 'window', label: 'Window', need: s.windows[w] ? null : 'smash' });
+    if (map.sewer >= 0) out.push({ tile: map.sewer, kind: 'sewer', label: 'Sewer', need: s.doors[map.sewer]?.open ? null : 'crowbar' });
+    if (map.chute >= 0) out.push({ tile: map.chute, kind: 'chute', label: 'Chute', need: s.doors[map.chute]?.locked ? 'lock' : null });
+    return out;
+  }
+  /** Cheapest way from the current prisoner to any exit, locks included, with what they require. */
+  exitGuide() {
+    const p = this.me();
+    if (!p) return null;
+    const { map, s } = this.game;
+    const n = map.type.length;
+    const dist = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1);
+    const exits = this.exits();
+    const exitAt = new Map(exits.map((e) => [e.tile, e]));
+    // What this prisoner can do right now; routes that need something they lack cost far more.
+    const can = {
+      keycard: p.items.includes('keycard'),
+      crowbar: p.items.includes('crowbar'),
+      lock: p.items.includes('lockpick') || p.items.includes('keycard') || ['tinker', 'brute'].includes(p.archetype),
+      smash: true,
+    };
+    const lack = (need) => (need && !can[need] ? 30 : 0);
+    const cost = (i) => {
+      const t = map.type[i];
+      if (exitAt.has(i)) return (t === T.WINDOW && !s.windows[i] ? 4 : 1) + lack(exitAt.get(i).need);
+      if ([T.FLOOR, T.BUNK, T.SEWER].includes(t)) return 1;
+      if (t === T.VENT) return 2;
+      if (t === T.WINDOW) return s.windows[i] ? 2 : 4;
+      const d = s.doors[i];
+      if (d && [T.DOOR, T.BARDOOR, T.SOLDOOR].includes(t)) return d.locked ? 4 + lack('lock') : d.open ? 1 : 2;
+      return Infinity;
+    };
+    dist[p.tile] = 0;
+    const open = [p.tile];
+    let best = null;
+    while (open.length) {
+      let bi = 0; for (let k = 1; k < open.length; k++) if (dist[open[k]] < dist[open[bi]]) bi = k;
+      const i = open.splice(bi, 1)[0];
+      if (exitAt.has(i)) { best = i; break; }
+      for (const j of neighbours4(i)) {
+        const c = cost(j);
+        if (!Number.isFinite(c) || dist[i] + c >= dist[j]) continue;
+        dist[j] = dist[i] + c; prev[j] = i; open.push(j);
+      }
+    }
+    if (best === null) return null;
+    const tiles = [];
+    for (let i = best; i !== p.tile && i >= 0; i = prev[i]) tiles.unshift(i);
+    const needs = new Set();
+    const ex = exitAt.get(best);
+    if (ex.need) needs.add(ex.need);
+    for (const i of tiles) {
+      if (i === best) continue;
+      if (s.doors[i]?.locked) needs.add('lock');
+      if (map.type[i] === T.WINDOW && !s.windows[i]) needs.add('smash');
+    }
+    let steps = 0;
+    for (const i of tiles) steps += map.type[i] === T.WINDOW && !s.windows[i] ? 4 : map.type[i] === T.VENT ? 2 : 1;
+    return { from: p.tile, tiles, exit: ex, steps, needs: [...needs].map((n) => ({ need: n, have: can[n] })) };
+  }
+
   /** Context interactions around the current prisoner. */
   interactions() {
     const p = this.me();

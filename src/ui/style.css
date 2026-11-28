@@ -95,6 +95,7 @@ body.landscape #hud { grid-template-rows: auto 1fr; grid-template-columns: minma
   grid-template-areas: "top top top" "left board panel"; }
 #hud .top { grid-area: top; display: flex; align-items: center; gap: var(--gap); padding: calc(6px * var(--u)) calc(10px * var(--u));
   background: linear-gradient(180deg, rgba(5,6,8,.9), rgba(5,6,8,0)); }
+#hud .top > * { white-space: nowrap; }
 #hud .top .phase { font-family: var(--serif); color: var(--gold-hi); font-size: calc(17px * var(--u)); letter-spacing: .05em; }
 #hud .top .round { color: var(--dim); font-variant-numeric: tabular-nums; }
 #hud .top .spacer { flex: 1; }
