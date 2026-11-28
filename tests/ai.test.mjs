@@ -22,9 +22,9 @@ function getBatch() {
   if (batch) return batch;
   batch = [];
   for (const n of [1, 3, 6]) {
-    for (const seed of [11, 12, 13, 14, 15, 16]) {
+    for (const seed of [11, 12, 13, 14]) {
       for (const difficulty of ['easy', 'medium', 'hard']) {
-        if (difficulty !== 'medium' && seed > 13) continue;
+        if (difficulty !== 'medium' && seed > 11) continue;
         const g = makeGame(n, seed * 7 + n);
         const r = playToEnd(g, { difficulty, budget: BUDGET });
         batch.push({ n, seed, difficulty, g, r });

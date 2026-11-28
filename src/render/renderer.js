@@ -35,7 +35,7 @@ export class Renderer {
   closeZoom() {
     const fit = Math.min(this.area.w, this.area.h) / (SIZE + 0.6);
     const target = Math.max(38, Math.min(this.vw, this.vh) / 22);
-    return Math.max(1, Math.min(5, target / fit));
+    return Math.max(1, Math.min(9, target / fit));
   }
   resetCamera(mode = 'close') {
     this.zoom = mode === 'fit' ? 1 : this.closeZoom();
@@ -50,7 +50,7 @@ export class Renderer {
   pan(dx, dy) { this.follow = null; this.panX += dx; this.panY += dy; this.clampPan(); }
   zoomBy(f, x, y) {
     const before = this.toBoard(x, y);
-    this.zoom = Math.max(1, Math.min(5, this.zoom * f));
+    this.zoom = Math.max(1, Math.min(10, this.zoom * f));
     this.overview = this.zoom <= 1.01;
     const ts = this.ts();
     const ox0 = this.area.x + this.area.w / 2 - (SIZE / 2) * ts;
