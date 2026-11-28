@@ -3,7 +3,7 @@
 // a side channel. "What may this viewer see" lives here; "may this viewer act"
 // is a separate check (see canAct).
 import { WATCHER_SKILLS, WATCHER_SKILL_ORDER, PRISONER_SKILLS, chargeDisplay } from './skills.js';
-import { ARCHETYPES } from './constants.js';
+import { ARCHETYPES, DAY } from './constants.js';
 import { escapeTarget } from './rules.js';
 
 function publicMap(map) {
@@ -20,8 +20,15 @@ function common(game) {
     winner: s.winner, endReason: s.endReason,
     doors: structuredClone(s.doors), windows: { ...s.windows }, boarded: { ...(s.boarded || {}) },
     announcements: s.announcements.map((a) => ({ ...a })),
+    // day and night: all public. Parcel CONTENTS are never in here.
+    stage: s.stage, tick: s.tick, dayTicks: DAY.DAY_TICKS, headcountEnd: s.headcountEnd,
+    hunt: s.hunt, huntRound: s.huntRound, shakedownUsed: s.shakedownUsed, shakedown: s.shakedown ? { ...s.shakedown } : null,
+    parcels: s.parcels.map((pc) => ({ id: pc.id, tile: pc.tile })),
+    stashes: [...s.stashes],
+    confiscated: s.confiscated.map((c) => ({ ...c })),
   };
 }
+const isDay = (s) => s.stage === 'day' || s.stage === 'headcount';
 
 export function viewFor(game, role) {
   const { s, map } = game;
@@ -39,7 +46,9 @@ export function viewFor(game, role) {
       },
       prisoners: s.prisoners.map((p) => ({
         id: p.id, name: p.name, archetype: p.archetype, status: p.status, hunted: p.hunted,
-        tile: p.status === 'solitary' ? p.tile : null, exitVia: p.exitVia, home: p.home, // the warden knows every prisoner's cell
+        // by day everyone is in plain sight; at night only Solitary is known
+        tile: isDay(s) || p.status === 'solitary' ? p.tile : null, exitVia: p.exitVia, home: p.home, // the warden knows every prisoner's cell
+        parcels: p.parcels.length, ready: p.ready,
       })),
       clues: s.clues.map((c) => ({
         id: c.id, round: c.round, pid: c.pid, kind: c.kind, surface: c.surface, sector: c.sector,
@@ -49,6 +58,7 @@ export function viewFor(game, role) {
       casts: s.casts.map((c) => ({ id: c.id, round: c.round, centerDeg: c.centerDeg, real: c.real,
         spotted: [...c.spotted], caught: [...c.caught], sentBack: [...(c.sentBack || [])] })),
       effects: s.effects.map((e) => ({ ...e })),
+      bedChecks: s.bedChecks.map((b) => ({ round: b.round, castId: b.castId, cells: b.cells.map((c) => ({ ...c })) })),
       log: s.log.filter((l) => l.vis !== 'prisoners').map((l) => ({ ...l })),
     };
   }
@@ -59,7 +69,8 @@ export function viewFor(game, role) {
       id: p.id, name: p.name, archetype: p.archetype, ai: p.ai, status: p.status, tile: p.tile,
       hunted: p.hunted, dread: p.dread, panic: p.panic, items: [...p.items], gait: p.gait, mp: p.mp,
       moved: p.moved, acted: p.acted, holdStill: p.holdStill, sprinting: p.sprinting, pick: p.pick ? { ...p.pick } : null,
-      pry: p.pry, exitVia: p.exitVia,
+      pry: p.pry, exitVia: p.exitVia, home: p.home,
+      parcels: p.parcels.length, ready: p.ready, dummyOnBunk: p.dummyOnBunk, force: p.force ? { ...p.force } : null, nextStep: p.nextStep,
       skill: { id: ARCHETYPES[p.archetype].skill, ...PRISONER_SKILLS[ARCHETYPES[p.archetype].skill],
         charges: p.skill.charges, eta: p.skill.charges >= 3 ? null : p.skill.need - p.skill.timer },
     })),

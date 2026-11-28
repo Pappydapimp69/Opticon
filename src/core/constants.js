@@ -1,8 +1,8 @@
 // Game constants. docs/DESIGN.md is the human-readable source of truth; keep
 // the two in step. Numbers here are tuned by tests/balance.mjs.
 
-export const SIZE = 73;
-export const CENTER = 36; // tower centre tile (x and y)
+export const SIZE = 85;
+export const CENTER = 42; // tower centre tile (x and y)
 
 // Tile types
 export const T = Object.freeze({
@@ -24,11 +24,11 @@ export const SOFTENED = new Set([SURF.GRAVEL, SURF.PUDDLE]);
 // The five rings, from the tower outward. The real Gaze is one beam through
 // all of them that narrows ring by ring ([owner] 90/80/70/60/45 degrees).
 export const RINGS = Object.freeze([
-  { id: 'A', name: 'Cell block', r0: 3.5, r1: 13, width: 90 },
-  { id: 'B', name: 'Workshops', r0: 13, r1: 19, width: 80 },
-  { id: 'C', name: 'Inner yard', r0: 19, r1: 25, width: 70 },
-  { id: 'D', name: 'Guard corridor', r0: 25, r1: 29.5, width: 60 },
-  { id: 'E', name: 'Outer yard', r0: 29.5, r1: 36.2, width: 45 },
+  { id: 'A', name: 'Cell block', r0: 3.5, r1: 19, width: 90 },
+  { id: 'B', name: 'Workshops', r0: 19, r1: 25, width: 80 },
+  { id: 'C', name: 'Inner yard', r0: 25, r1: 31, width: 70 },
+  { id: 'D', name: 'Guard corridor', r0: 31, r1: 35.5, width: 60 },
+  { id: 'E', name: 'Outer yard', r0: 35.5, r1: 42.6, width: 45 },
 ]);
 export const RING_NAMES = RINGS.map((r) => r.id);
 export const RING_LABELS = RINGS.map((r) => r.name);
@@ -36,11 +36,11 @@ export const OCTANTS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
 // Region radii used by the map generator (tile-centre distance from the tower).
 export const R = Object.freeze({
-  TOWER: 3.5, ATRIUM: 8, CELLS: 13, WORKSHOPS: 19, INNER_YARD: 25, GUARD: 29.5, OUTER_YARD: 35.3,
+  TOWER: 3.5, ATRIUM: 14, CELLS: 19, WORKSHOPS: 25, INNER_YARD: 31, GUARD: 35.5, OUTER_YARD: 41.3,
 });
 
 // Floor zones. Open zones are where a Gaze hit sends a prisoner straight back to their cell.
-export const ZONE = Object.freeze({ ATRIUM: 0, CELL: 1, SPOKE: 2, WORKSHOP: 3, COURTYARD: 4, INNER_YARD: 5, GUARD: 6, OUTER_YARD: 7, WALL: 9 });
+export const ZONE = Object.freeze({ ATRIUM: 0, CELL: 1, SPOKE: 2, WORKSHOP: 3, COURTYARD: 4, INNER_YARD: 5, GUARD: 6, OUTER_YARD: 7, COMMON_ROOM: 8, WALL: 9 });
 export const OPEN_ZONES = new Set([ZONE.ATRIUM, ZONE.COURTYARD, ZONE.INNER_YARD, ZONE.OUTER_YARD]);
 
 // Elevation model for the gaze: the tower is tall, so a blocker casts a
@@ -49,7 +49,7 @@ export const TOWER_H = 14;
 
 export const RULES = Object.freeze({
   DAWN: 28,              // rounds; the game ends after the Watcher phase of this round
-  GRACE_ROUNDS: 1,       // no Spotted results in these rounds
+  GRACE_ROUNDS: 0,       // the quiet night before the hunt replaces the old grace round
   BASE_MP: 4,
   RUN_BONUS: 2,
   SPRINT_BONUS: 3,
@@ -82,7 +82,21 @@ export const ITEMS = Object.freeze({
   pebbles: { name: 'Pebbles', heavy: false, desc: 'Throw up to 5 tiles to fake a footstep clue. Used up.' },
   crowbar: { name: 'Crowbar', heavy: true, desc: 'Heavy (-1 MP). Pry the sewer grate open in 2 turns.' },
   scrap: { name: 'Scrap wire', heavy: false, desc: 'A Tinker can bend this into a lockpick.' },
+  dummy: { name: 'Bed dummy', heavy: false, desc: 'Leave it on your bunk: your empty cell passes one bed check before the hunt.' },
 });
+
+/** [inferred] The day: real time on fixed ticks (owner: free roam). */
+export const DAY = Object.freeze({
+  TICKS_PER_SEC: 8,
+  STEP_TICKS: 2,          // one tile every 2 ticks: walking pace
+  DAY_TICKS: 120 * 8,     // about 2 minutes of free roam
+  HEADCOUNT_TICKS: 30 * 8,
+  PARCELS_BASE: 4, PARCELS_PER_N: 2,
+  LATE_DREAD: 2,
+  CELL_PICK_TURNS: 1, VENT_FORCE_TURNS: 2,
+});
+/** Skills the Watcher may use before the hunt begins (the rest unlock when a prisoner is noticed missing). */
+export const QUIET_SKILLS = new Set(['gaze', 'feint', 'voice', 'echo']);
 
 export const ARCHETYPES = Object.freeze({
   ghost: { name: 'Ghost', skill: 'holdstill', color: '#9fb4c7', blurb: 'Stillness is a hiding place.' },

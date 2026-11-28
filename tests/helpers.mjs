@@ -3,9 +3,14 @@ import { T, ZONE, OPEN_ZONES } from '../src/core/constants.js';
 import { xy, radiusOf, inBeam, headingAngle } from '../src/core/geometry.js';
 import { tileVisible } from '../src/core/rules.js';
 
+/** A game already at night with the hunt on: the setting the night-rule tests are about.
+ * Pass { day: true } for a game at sunrise, or { hunt: false } for the quiet night. */
 export function newGame(n = 1, seed = 7, extra = {}) {
   const arches = ['ghost', 'runner', 'tinker', 'trickster', 'lookout', 'brute'];
-  return createGame({ seed, prisoners: Array.from({ length: n }, (_, k) => ({ archetype: arches[k % 6] })), ...extra });
+  const { day, hunt = true, ...rest } = extra;
+  const g = createGame({ seed, startAt: day ? 'day' : 'night', prisoners: Array.from({ length: n }, (_, k) => ({ archetype: arches[k % 6] })), ...rest });
+  if (!day && hunt) g.s.hunt = true;
+  return g;
 }
 
 /** Ends every remaining prisoner turn this round. */

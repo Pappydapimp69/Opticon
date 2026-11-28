@@ -291,3 +291,28 @@ About sealing exits: the premise was true (16 of 20 N=6 games shared an exit), b
 - **N=1**: the Watcher still wins 60–85%. The lone AI prisoner escapes only 0.2–0.3 times per game and panics often, so the AI's Dread handling may be to blame rather than the rules. That needs human play.
 - **N=6**: medium results swing between 10% and 50% across seed sets, so map-to-map variance is large. Cells of 20–30 games cannot tune it.
 - **Confirmation** (120 games, N=6, medium, dawn 18): the Watcher wins 42% and 40% on two separate seed sets of 60. The 10% from 20 harness games was sampling and map variance.
+
+## Day and Night (owner decisions, round 4): supersedes the earlier start-of-game rules
+- **[owner]** A game starts at **sunrise** with the cell doors open. Prisoners may wander the common area of ring 1, which is **much larger** now, and gather items dropped there.
+- **[owner]** The Watcher does not hunt by day.
+- **[owner]** At **sunset** the prison goes into lockdown and prisoners return to their cells for **headcount**. Then **lights out**.
+- **[owner]** After lights out the escape begins. Prisoners pick cell locks, force vents and so on. **The Watcher begins hunting once it notices one prisoner missing.**
+- **[owner]** Night cells are **locked**, and every cell has a way out:
+  - a bolted vent forced at night (slow and noisy);
+  - or the door lock, picked with a lockpick found by day.
+- **[owner]** By day the Watcher watches and has **one Shakedown** at headcount: it searches one prisoner's cell and confiscates their parcels.
+- **[owner]** Day items are **parcels**. Everyone sees who picks one up, but not what is inside. Contents are revealed in the cell at lights out.
+- **[owner, tentative: "maybe"]** The day is free roam, not turn-based. Implemented as real time on fixed ticks; see the plan.
+
+**[inferred]** rules, from the approved plan:
+- **Day timing**: about 120 s, then a 30 s headcount.
+- **Ready**: the day ends early once every human prisoner is Ready in their cell.
+- **Late to headcount**: escorted back, parcels confiscated, +2 Dread.
+- **Floor parcels at lights out**: confiscated if the tower can see them; kept if stashed in shadow or under a roof.
+- **Before the hunt**:
+  - a real Gaze is a **bed check**, with no spotting and no sending back;
+  - Lockdown, Floodlight and Alarm stay locked until the hunt begins.
+- **Bed dummy**: a possible parcel that fools one bed check.
+- **Vents**: forcing one takes 2 turns, with a clue each turn.
+- **Cell locks**: picking one takes 1 turn.
+- **Map**: 85×85. Ring A runs to radius 19, with the common yard to 14 and a roofed canteen and showers. Rings B–E keep their sizes.

@@ -2,7 +2,7 @@
 // A game is { map, s } where `map` is static and `s` is the mutable state.
 // Only `s` is snapshotted for undo and replay.
 import {
-  T, SURF, RULES, VARIANTS, SMALL_TEAM_EYE, DAWN_BY_N, ZONE, OPEN_ZONES, NOISY, LOUD_EVEN_SNEAKING, SOFTENED, ITEMS, ARCHETYPES, DIRS,
+  T, SURF, RULES, VARIANTS, SMALL_TEAM_EYE, DAWN_BY_N, DAY, QUIET_SKILLS, ZONE, OPEN_ZONES, NOISY, LOUD_EVEN_SNEAKING, SOFTENED, ITEMS, ARCHETYPES, DIRS,
 } from './constants.js';
 import {
   idx, xy, inBounds, inWedge, inBeam, SECTOR_COUNT, headingAngle, visibleFromTower, sectorOf, octantOf,
@@ -48,15 +48,178 @@ export function createGame(opts) {
         items: [], gait: 'walk', mp: 0, moved: false, movedLastTurn: false, acted: false,
         holdStill: false, holdStillActive: false, pick: null, pry: 0, exitVia: null, lastTouchedCast: null,
         skill: newCharge(PRISONER_SKILLS[ARCHETYPES[arch].skill].C, 1), sprinting: false,
+        parcels: [], nextStep: 0, ready: false, dummyOnBunk: false, force: null,
       };
     }),
     doors, windows: {}, boarded: {}, usedExits: [], floorItems: map.items.map((it) => ({ ...it })),
     effects: [], clues: [], casts: [], sightings: [], announcements: [], lookouts: [], mirrors: [],
     events: [], log: [], winner: null, endReason: null, nextId: 1, solitaryOpen: false,
+    // day and night
+    stage: 'day', tick: 0, headcountEnd: 0, hunt: false, huntRound: 0,
+    dayRng: makeRng(seed ^ 0xda7d), parcels: [], shakedownUsed: false, shakedown: null,
+    confiscated: [], stashes: [], bedChecks: [],
   };
   const game = { map, s };
-  startPrisonerTurn(game);
+  if (opts.startAt === 'night') { beginNight(game); return game; }
+  startDay(game);
   return game;
+}
+
+// ---------- the day: free roam on fixed ticks (owner: free roam; inferred: ticks) ----------
+function cellOf(game, p) { return game.map.cells.find((c) => c.bunk === p.home); }
+export function inOwnCell(game, p) {
+  const c = cellOf(game, p);
+  return !!c && (c.interior.includes(p.tile) || p.tile === c.bunk);
+}
+
+function startDay(game) {
+  const { s, map } = game;
+  s.stage = 'day'; s.phase = 'day'; s.tick = 0;
+  for (const c of map.cells) if (!c.solitary && c.door >= 0) { s.doors[c.door].locked = false; s.doors[c.door].open = true; }
+  const n = s.prisoners.length;
+  const count = DAY.PARCELS_BASE + DAY.PARCELS_PER_N * n;
+  const kinds = [];
+  for (let k = 0; k < Math.ceil(n / 2) + 1; k++) kinds.push('lockpick');
+  const pool = ['scrap', 'pebbles', 'softsoles', 'rag', 'mirror', 'dummy', 'dummy', 'scrap', 'pebbles', 'lockpick'];
+  if (n >= 3) pool.push('keycard');
+  while (kinds.length < count) kinds.push(pool[int(s.dayRng, 0, pool.length - 1)]);
+  shuffle(s.dayRng, kinds);
+  const spots = shuffle(s.dayRng, map.parcelSpots.slice());
+  const taken = new Set(s.prisoners.map((p) => p.tile));
+  for (const kind of kinds) {
+    const tile = spots.find((t) => !taken.has(t));
+    if (tile === undefined) break;
+    taken.add(tile);
+    s.parcels.push({ id: s.nextId++, tile, kind });
+  }
+  log(s, 'Sunrise. The cell doors open; the common yard is yours until sunset.', 'all');
+  emit(s, { type: 'sunrise' });
+}
+
+/** Tiles a prisoner may walk on by day: ring 1 floor, bunks and open cell doors. Everything else is bolted. */
+function dayPassable(game, i) {
+  const { map, s } = game;
+  const t = map.type[i];
+  if (t === T.FLOOR || t === T.BUNK) return true;
+  if (t === T.BARDOOR) return !!s.doors[i]?.open;
+  return false;
+}
+
+function sunset(game) {
+  const { s } = game;
+  s.stage = 'headcount'; s.phase = 'headcount';
+  s.headcountEnd = s.tick + DAY.HEADCOUNT_TICKS;
+  for (const p of s.prisoners) p.ready = false;
+  log(s, 'Sunset. Lockdown: return to your cell for headcount.', 'all');
+  emit(s, { type: 'sunset' });
+}
+
+function lightsOut(game) {
+  const { s, map } = game;
+  // late for headcount: escorted back, parcels confiscated, a fright
+  for (const p of s.prisoners) {
+    if (p.status !== 'free' || inOwnCell(game, p)) continue;
+    p.tile = p.home;
+    s.confiscated.push(...p.parcels.map((kind) => ({ pid: p.id, kind, why: 'late' })));
+    p.parcels = [];
+    p.dread = Math.min(RULES.DREAD_MAX, p.dread + DAY.LATE_DREAD);
+    log(s, `${p.name} missed headcount: escorted to their cell, parcels confiscated.`, 'all');
+    emit(s, { type: 'late', pid: p.id });
+  }
+  // parcels left on the floor: confiscated if the tower can see them, else a stash for the night
+  for (const pc of s.parcels) {
+    if (tileVisible(game, pc.tile) && !map.roof[pc.tile]) s.confiscated.push({ pid: null, kind: pc.kind, why: 'floor' });
+    else { s.floorItems.push({ tile: pc.tile, kind: pc.kind }); s.stashes.push(pc.tile); }
+  }
+  s.parcels = [];
+  beginNight(game);
+}
+
+/** Lock the cells, unwrap parcels, and start the turn-based night before the hunt. */
+function beginNight(game) {
+  const { s, map } = game;
+  for (const c of map.cells) if (!c.solitary && c.door >= 0) { s.doors[c.door].locked = true; s.doors[c.door].open = false; }
+  for (const p of s.prisoners) {
+    for (const kind of p.parcels) {
+      if (p.items.length < RULES.MAX_ITEMS) p.items.push(kind);
+      else s.floorItems.push({ tile: p.home, kind });
+    }
+    p.parcels = []; p.ready = false; p.movedLastTurn = false;
+  }
+  s.stage = 'night'; s.round = 1; s.hunt = false; s.tick = 0;
+  s.phase = 'prisoners'; s.turn = -1;
+  log(s, 'Lights out. The cells are locked. The escape begins.', 'all');
+  emit(s, { type: 'lightsout' });
+  nextPrisonerOrWatcher(game);
+}
+
+/** Day and headcount actions. All tick-driven; nothing here reads the clock. */
+function dayAction(game, a) {
+  const { s, map } = game;
+  if (a.type === 'tick') {
+    s.tick += 1;
+    if (s.stage === 'day' && s.tick >= DAY.DAY_TICKS) sunset(game);
+    else if (s.stage === 'headcount' && (s.tick >= s.headcountEnd || s.prisoners.every((p) => p.status !== 'free' || (inOwnCell(game, p) && (p.ready || p.ai))))) lightsOut(game);
+    return ok({ tick: s.tick });
+  }
+  if (a.type === 'shakedown') {
+    if (s.stage !== 'headcount') return fail('Shakedowns happen at headcount.');
+    if (s.shakedownUsed) return fail('One shakedown per day.');
+    const p = s.prisoners[a.pid];
+    if (!p || p.status !== 'free') return fail('Pick a prisoner to search.');
+    s.shakedownUsed = true;
+    const found = p.parcels.length;
+    s.confiscated.push(...p.parcels.map((kind) => ({ pid: p.id, kind, why: 'shakedown' })));
+    p.parcels = [];
+    s.shakedown = { pid: p.id, found };
+    log(s, found ? `Shakedown: ${p.name}'s cell searched, ${found} parcel${found > 1 ? 's' : ''} confiscated.` : `Shakedown: ${p.name}'s cell searched. Nothing found.`, 'all');
+    emit(s, { type: 'shakedown', pid: p.id, found });
+    return ok({ found });
+  }
+  const p = s.prisoners[a.pid];
+  if (!p || p.status !== 'free') return fail('No such prisoner.');
+  switch (a.type) {
+    case 'step': {
+      if (s.tick < p.nextStep) return fail('Still walking.');
+      const i = adjacentTarget(game, p, a.dir);
+      if (i < 0 || !dayPassable(game, i)) return fail('Bolted until lights out.');
+      if (s.prisoners.some((q) => q !== p && q.status === 'free' && q.tile === i)) return fail('Someone is there.');
+      p.tile = i; p.nextStep = s.tick + DAY.STEP_TICKS; p.ready = false;
+      const k = s.parcels.findIndex((pc) => pc.tile === i);
+      if (k >= 0 && p.parcels.length < RULES.MAX_ITEMS) {
+        const pc = s.parcels.splice(k, 1)[0];
+        p.parcels.push(pc.kind);
+        emit(s, { type: 'parcel', pid: p.id, tile: i });
+      }
+      return ok();
+    }
+    case 'handoff': {
+      const q = s.prisoners[a.to];
+      if (!q || q === p || q.status !== 'free' || manhattan(p.tile, q.tile) !== 1) return fail('Stand next to a teammate to hand off.');
+      if (!p.parcels.length) return fail('Nothing to hand off.');
+      if (q.parcels.length >= RULES.MAX_ITEMS) return fail(`${q.name} can't carry more.`);
+      q.parcels.push(p.parcels.shift());
+      emit(s, { type: 'handoff', pid: p.id, to: q.id });
+      return ok();
+    }
+    case 'drop': {
+      if (!p.parcels.length) return fail('Nothing to drop.');
+      if (s.parcels.some((pc) => pc.tile === p.tile)) return fail('Something is already here.');
+      s.parcels.push({ id: s.nextId++, tile: p.tile, kind: p.parcels.shift() });
+      emit(s, { type: 'dropParcel', pid: p.id, tile: p.tile });
+      return ok();
+    }
+    case 'ready': {
+      if (!inOwnCell(game, p)) return fail('Go back to your own cell first.');
+      p.ready = true;
+      const humans = s.prisoners.filter((q) => !q.ai && q.status === 'free');
+      if (s.stage === 'day' && humans.length && humans.every((q) => q.ready && inOwnCell(game, q))) sunset(game);
+      if (s.stage === 'headcount') for (const q of humans) if (q.ready) q.ready = true;
+      return ok();
+    }
+    case 'unready': p.ready = false; return ok();
+    default: return fail('Not by day.');
+  }
 }
 
 /** [inferred] Against a small team the eye recharges its real Gaze and Alarm more slowly. */
@@ -80,7 +243,7 @@ function emit(s, ev) { ev.round = s.round; ev.seq = s.events.length; s.events.pu
 export function heightAt(game, i) {
   const { map, s } = game;
   const t = map.type[i];
-  if (s.doors[i] && s.doors[i].open) return 0;
+  if (s.doors[i] && s.doors[i].open && t !== T.VENT) return 0; // an open vent is still a wall
   if (t === T.WINDOW && s.windows[i] && !s.boarded[i]) return 0;
   return map.height[i];
 }
@@ -118,7 +281,7 @@ export function stepCost(game, p, i) {
   let c = 1;
   switch (t) {
     case T.FLOOR: case T.BUNK: case T.SEWER: break;
-    case T.VENT: c = 2; break;
+    case T.VENT: if (s.doors[i]?.locked) return Infinity; c = 2; break;
     case T.WINDOW: if (!s.windows[i] || s.boarded[i]) return Infinity; c = 2; break;
     case T.DOOR: case T.BARDOOR: case T.SOLDOOR: case T.GATE: case T.CHUTE: {
       const d = s.doors[i];
@@ -313,10 +476,11 @@ export function prisonerAction(game, a) {
       if (!d || !d.locked) return fail('Nothing locked there.');
       if (map.type[i] === T.GATE) return fail('The gate needs a keycard.');
       if (map.type[i] === T.SEWER) return fail('The grate must be pried with a crowbar.');
+      if (map.type[i] === T.VENT) return fail('Vents are forced, not picked.');
       if (doorSealed(s, i)) return fail('Sealed by Lockdown.');
       if (!hasItem(p, 'lockpick')) return fail('You need a lockpick.');
       if (p.mp < 1) return fail('No movement left to work the lock.');
-      const need = map.type[i] === T.SOLDOOR ? 1 : RULES.PICK_TURNS;
+      const need = map.type[i] === T.SOLDOOR ? 1 : d.kind === 'cell' ? DAY.CELL_PICK_TURNS : RULES.PICK_TURNS;
       if (!p.pick || p.pick.door !== i) p.pick = { door: i, n: 0 };
       p.pick.n += 1; p.mp = 0; p.acted = true;
       if (echoAt(game, p.tile)) addClue(game, p, i, 'pick', { surface: 'lock' });
@@ -363,6 +527,25 @@ export function prisonerAction(game, a) {
         return ok({ escaped: true, turnEnded: true });
       }
       return ok({ progress: p.pry, need: RULES.PRY_TURNS });
+    }
+    case 'force': {
+      const i = adjacentTarget(game, p, a.dir);
+      const d = s.doors[i];
+      if (map.type[i] !== T.VENT || !d) return fail('No vent there.');
+      if (!d.locked) return fail('That vent is already open.');
+      if (p.mp < 1) return fail('No movement left to work the bolts.');
+      if (!p.force || p.force.vent !== i) p.force = { vent: i, n: 0 };
+      p.force.n += 1; p.mp = 0; p.acted = true;
+      addClue(game, p, i, 'vent', { surface: SURF.METAL });
+      if (p.force.n >= DAY.VENT_FORCE_TURNS) { d.locked = false; d.open = true; p.force = null; emit(s, { type: 'unlock', tile: i, how: 'force' }); }
+      return ok({ progress: p.force ? p.force.n : DAY.VENT_FORCE_TURNS, need: DAY.VENT_FORCE_TURNS });
+    }
+    case 'dummy': {
+      if (!hasItem(p, 'dummy')) return fail('You need a bed dummy.');
+      if (p.tile !== p.home) return fail('Stand on your own bunk to leave the dummy.');
+      if (p.mp < 1) return fail('No movement left.');
+      takeItem(p, 'dummy'); p.dummyOnBunk = true; p.mp -= 1; p.acted = true;
+      return ok();
     }
     case 'drop': {
       if (!hasItem(p, a.item)) return fail('You are not carrying that.');
@@ -453,6 +636,9 @@ function prisonerSkill(game, p, a) {
       if (t === T.WINDOW && !s.windows[i] && !s.boarded[i]) {
         s.windows[i] = true;
         addClue(game, p, i, 'smash', { surface: SURF.GLASS, loud: true });
+      } else if (t === T.VENT && s.doors[i]?.locked) {
+        s.doors[i].locked = false; s.doors[i].open = true;
+        addClue(game, p, i, 'smash', { surface: SURF.METAL, loud: true });
       } else if (s.doors[i]?.locked && ![T.GATE, T.SEWER].includes(t) && !doorSealed(s, i)) {
         unlockDoor(game, i, 'shoulder'); s.doors[i].open = true;
         addClue(game, p, i, 'smash', { surface: 'door', loud: true });
@@ -553,6 +739,7 @@ export function watcherAction(game, a) {
       if (w.used) return fail('One skill per round.');
       const def = WATCHER_SKILLS[a.id];
       if (!def) return fail('Unknown skill.');
+      if (!s.hunt && !QUIET_SKILLS.has(a.id)) return fail(`${def.name} is locked until a prisoner is noticed missing.`);
       if (w.skills[a.id].charges < 1) return fail(`${def.name} is recharging.`);
       if (!validateParams(a.id, a.params)) return fail(`${def.name} needs a target.`);
       const region = skillRegion(game, a.id, a.params);
@@ -594,6 +781,7 @@ function resolveWatcherSkill(game, id, params, region) {
       const cast = { id: s.nextId++, round: s.round, centerDeg: ((center % 360) + 360) % 360, real, touched: [], spotted: [], caught: [], sentBack: [] };
       s.casts.push(cast);
       touchCast(game, cast, region);
+      if (real && !s.hunt) return { castId: cast.id, ...bedCheck(game, cast, region), spotted: 0, caught: 0, sentBack: 0 };
       if (real && s.round > RULES.GRACE_ROUNDS) {
         const set = new Set(region);
         const alarm = alarmActive(game);
@@ -665,6 +853,39 @@ function sealBreaches(game) {
     emit(s, { type: 'sealed', tile: i });
   }
   s.usedExits = [];
+}
+
+/**
+ * [owner] Before the hunt the eye only checks beds. Lighting an empty cell, or a
+ * prisoner outside their cell, is noticing someone missing: the hunt begins.
+ * A bed dummy passes one check. Nobody is spotted or sent back by a bed check.
+ */
+function bedCheck(game, cast, region) {
+  const { s, map } = game;
+  const set = new Set(region);
+  const cells = [];
+  let noticed = null;
+  for (const p of s.prisoners) {
+    const cell = map.cells.find((c) => c.bunk === p.home);
+    if (!cell || !set.has(cell.bunk) || !tileVisible(game, cell.bunk)) continue;
+    const present = p.status === 'free' && inOwnCell(game, p);
+    if (present) { cells.push({ pid: p.id, present: true }); continue; }
+    if (p.dummyOnBunk) { p.dummyOnBunk = false; cells.push({ pid: p.id, present: true }); continue; }
+    cells.push({ pid: p.id, present: false });
+    noticed ??= { pid: p.id, tile: cell.bunk, kind: 'missing' };
+  }
+  for (const p of s.prisoners) {
+    if (noticed || p.status !== 'free' || inOwnCell(game, p) || !set.has(p.tile) || isCovered(game, p)) continue;
+    noticed = { pid: p.id, tile: p.tile, kind: 'seen' };
+  }
+  s.bedChecks.push({ round: s.round, castId: cast.id, cells });
+  if (noticed) {
+    s.hunt = true; s.huntRound = s.round;
+    s.sightings.push({ round: s.round, pid: noticed.pid, tile: noticed.tile, kind: noticed.kind });
+    log(s, `A prisoner is missing! ${s.prisoners[noticed.pid].name} is not in their bed. The hunt begins.`, 'all');
+    emit(s, { type: 'hunt', pid: noticed.pid, tile: noticed.tile });
+  }
+  return { bedCheck: cells.length, noticed: !!noticed };
 }
 
 export function alarmActive(game) {
@@ -756,6 +977,7 @@ function finish(game, winner, reason) {
 /** Dispatch helper used by UI, AI and tests. */
 export function act(game, a) {
   if (game.s.phase === 'over') return fail('The game is over.');
+  if (game.s.stage === 'day' || game.s.stage === 'headcount') return dayAction(game, a);
   return game.s.phase === 'watcher' ? watcherAction(game, a) : prisonerAction(game, a);
 }
 

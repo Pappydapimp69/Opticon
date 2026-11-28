@@ -108,6 +108,58 @@ export function generateMap(seed, prisonerCount = 6) {
   }
   const openIn = (rg, extra = () => true) => (j) => region[j] === rg && type[j] === T.FLOOR && extra(j);
 
+  // Ring A common yard: a roofed canteen and shower block (night hiding and stash spots).
+  const commonRooms = [];
+  for (const [name, deg] of [['canteen', 135 + (next(rng) - 0.5) * 40], ['showers', 315 + (next(rng) - 0.5) * 40]]) {
+    const r0 = 5.5, r1 = 11, half = 24; // stays clear of the cell bars (r 14) so no pocket is sealed off
+    const inRoom = new Set();
+    for (let i = 0; i < n; i++) {
+      if (region[i] !== REG.ATRIUM || type[i] !== T.FLOOR) continue;
+      const [x, y] = xy(i);
+      const r = radiusOf(x, y);
+      if (r >= r0 && r <= r1 && angDiff(angleOf(x, y), deg) <= half) inRoom.add(i);
+    }
+    const interior = [];
+    for (const i of inRoom) {
+      if (neighbours4(i).some((j) => !inRoom.has(j))) { wall(i, 2); continue; }
+      interior.push(i); roof[i] = 1; zone[i] = ZONE.COMMON_ROOM;
+      surf[i] = name === 'showers' ? (next(rng) < 0.4 ? SURF.PUDDLE : SURF.GRATE) : SURF.CONCRETE;
+    }
+    // two doorways: one facing the tower, one facing the cells
+    for (const rr of [r0, r1]) {
+      let best = -1, bd = 1e9;
+      for (const i of inRoom) {
+        if (type[i] !== T.WALL) continue;
+        const [x, y] = xy(i);
+        const d = Math.abs(radiusOf(x, y) - rr) + angDiff(angleOf(x, y), deg) * 0.05;
+        if (d < bd && neighbours4(i).some((j) => interior.includes(j)) && neighbours4(i).some((j) => !inRoom.has(j) && type[j] === T.FLOOR)) { bd = d; best = i; }
+      }
+      if (best >= 0) { type[best] = T.FLOOR; height[best] = 0; zone[best] = ZONE.ATRIUM; }
+    }
+    // Guarantee a way in: if this room is still sealed, open the wall tile that joins its
+    // interior to outside floor (repair from clear floor only, never from inside a wall).
+    const reachesOut = () => {
+      if (!interior.length) return true;
+      const seen = new Set([interior[0]]), q = [interior[0]];
+      while (q.length) {
+        const i = q.pop();
+        for (const j of neighbours4(i)) {
+          if (seen.has(j) || type[j] !== T.FLOOR) continue;
+          if (!inRoom.has(j)) return true;
+          seen.add(j); q.push(j);
+        }
+      }
+      return false;
+    };
+    for (let tries = 0; tries < 6 && !reachesOut(); tries++) {
+      const cand = [...inRoom].find((i) => type[i] === T.WALL && neighbours4(i).some((j) => interior.includes(j)) &&
+        neighbours4(i).some((j) => !inRoom.has(j) && type[j] === T.FLOOR));
+      if (cand === undefined) break;
+      type[cand] = T.FLOOR; height[cand] = 0; zone[cand] = ZONE.ATRIUM;
+    }
+    commonRooms.push({ name, deg, interior });
+  }
+
   /** The wall tile nearest angle `deg` at radius `r` that touches floor of both sides. */
   function pickDoor(cands, deg, r, fromOk, toOk) {
     let best = -1, bestD = 1e9;
@@ -146,11 +198,12 @@ export function generateMap(seed, prisonerCount = 6) {
       if (dd < bd) { bd = dd; bunk = i; }
     }
     if (bunk >= 0 && !solitary) { type[bunk] = T.BUNK; surf[bunk] = SURF.CLOTH; }
-    if (!solitary && next(rng) < 0.5) {
-      const v = pickDoor(B.cellBack, deg, R.CELLS - 0.3, inCell, openIn(REG.WORK));
-      if (v >= 0) { type[v] = T.VENT; height[v] = 2; surf[v] = SURF.METAL; }
+    let vent = -1;
+    if (!solitary) {
+      vent = pickDoor(B.cellBack, deg, R.CELLS - 0.3, inCell, openIn(REG.WORK));
+      if (vent >= 0) { type[vent] = T.VENT; height[vent] = 2; surf[vent] = SURF.METAL; doors[vent] = { kind: 'vent', locked: true, open: false }; }
     }
-    cells.push({ slot: s, door: d, bunk, interior, solitary });
+    cells.push({ slot: s, door: d, bunk, interior, solitary, vent });
   }
   for (const s of SPOKE_SLOTS) {
     const inSpoke = (j) => region[j] === REG.CELLS && slot[j] === s && type[j] === T.FLOOR;
@@ -230,6 +283,7 @@ export function generateMap(seed, prisonerCount = 6) {
   }
 
   // 9. Sewer grate (outer yard, away from the gate), then crates, keeping every tile reachable.
+  const nearWall = (i) => neighbours4(i).some((j) => type[j] === T.WALL);
   const nearFeature = (i) => neighbours4(i).some((j) => ![T.FLOOR, T.WALL, T.OUTSIDE, T.BARS, T.CRATE].includes(type[j]));
   const pool = (z) => shuffle(rng, [...Array(n).keys()].filter((i) => type[i] === T.FLOOR && zone[i] === z));
   let sewer = -1;
@@ -238,8 +292,8 @@ export function generateMap(seed, prisonerCount = 6) {
     if (angDiff(angleOf(x, y), 180) > 60 && radiusOf(x, y) > R.GUARD + 1.2 && !nearFeature(i)) { sewer = i; break; }
   }
   if (sewer >= 0) { type[sewer] = T.SEWER; surf[sewer] = SURF.METAL; doors[sewer] = { kind: 'sewer', locked: true, open: false }; }
-  const atrium = pool(ZONE.ATRIUM).filter((i) => radiusOf(...xy(i)) > R.TOWER + 1.2);
-  const crateCands = [...atrium.slice(0, 5), ...pool(ZONE.COURTYARD).slice(0, 22), ...pool(ZONE.INNER_YARD).slice(0, 48), ...pool(ZONE.OUTER_YARD).slice(0, 40)];
+  const atrium = pool(ZONE.ATRIUM).filter((i) => radiusOf(...xy(i)) > R.TOWER + 1.5 && !nearWall(i));
+  const crateCands = [...atrium.slice(0, 22), ...pool(ZONE.COURTYARD).slice(0, 22), ...pool(ZONE.INNER_YARD).slice(0, 48), ...pool(ZONE.OUTER_YARD).slice(0, 40)];
   const map0 = { type, doors };
   for (const i of crateCands) {
     if (type[i] !== T.FLOOR || nearFeature(i)) continue;
@@ -249,7 +303,8 @@ export function generateMap(seed, prisonerCount = 6) {
 
   const map = {
     seed, type, height, roof, surf, region, zone, slot, doors, cells,
-    gate, perimWindows, sewer, chute,
+    gate, perimWindows, sewer, chute, commonRooms,
+    parcelSpots: [...Array(n).keys()].filter((i) => (zone[i] === ZONE.ATRIUM || zone[i] === ZONE.COMMON_ROOM) && type[i] === T.FLOOR && radiusOf(...xy(i)) > R.TOWER + 1.5),
     solitary: cells.find((c) => c.solitary),
     rays: buildRays(),
   };
@@ -295,16 +350,16 @@ function placeItems(map, rng, prisonerCount) {
   };
   const Z = ZONE;
   const lp = Math.max(4, Math.ceil(prisonerCount / 2) + 3);
-  for (let k = 0; k < lp; k++) put('lockpick', [Z.CELL, Z.WORKSHOP, Z.COURTYARD][k % 3]);
-  put('keycard', Z.ATRIUM); put('keycard', Z.GUARD);
+  for (let k = 0; k < lp - 1; k++) put('lockpick', [Z.WORKSHOP, Z.COURTYARD][k % 2]);
+  put('keycard', Z.GUARD);
   if (prisonerCount >= 4) put('keycard', Z.INNER_YARD);
   put('crowbar', Z.WORKSHOP); put('crowbar', Z.INNER_YARD);
-  put('softsoles', Z.CELL); put('softsoles', Z.WORKSHOP);
+  put('softsoles', Z.COURTYARD); put('softsoles', Z.WORKSHOP);
   put('rag', Z.WORKSHOP); put('rag', Z.GUARD);
-  put('mirror', Z.CELL); put('mirror', Z.COURTYARD);
-  for (const z of [Z.CELL, Z.COURTYARD, Z.INNER_YARD, Z.GUARD, Z.OUTER_YARD]) put('pebbles', z);
+  put('mirror', Z.WORKSHOP); put('mirror', Z.COURTYARD);
+  for (const z of [Z.COURTYARD, Z.INNER_YARD, Z.GUARD, Z.OUTER_YARD]) put('pebbles', z);
   put('softsoles', Z.INNER_YARD); put('rag', Z.COURTYARD); put('mirror', Z.GUARD);
-  for (const z of [Z.CELL, Z.WORKSHOP, Z.INNER_YARD, Z.GUARD]) put('scrap', z);
+  for (const z of [Z.WORKSHOP, Z.INNER_YARD, Z.GUARD]) put('scrap', z);
   return items;
 }
 

@@ -119,11 +119,18 @@ function setupOnVisible(seed = 3, n = 1, open = true) {
   return { g, t };
 }
 
-test('grace: nothing happens to a lit prisoner in round 1', () => {
-  const { g } = setupOnVisible();
+test('quiet night: before the hunt a Gaze only checks beds, it never spots or sends back', () => {
+  const g = newGame(1, 3, { hunt: false });
+  const p = g.s.prisoners[0];
+  let t = visibleTileInCast(g, { open: true });
+  for (let h = 0; t < 0 && h < 8; h++) { g.s.watcher.heading = h; t = visibleTileInCast(g, { open: true }); }
+  p.tile = t; p.movedLastTurn = true;
   const r = gazeOnce(g);
   assert.equal(r.ok, true);
-  assert.equal(r.spotted + r.sentBack + r.caught, 0);
+  assert.equal(r.spotted + r.sentBack + r.caught, 0, 'no hits before the hunt');
+  assert.equal(p.tile, t, 'not sent back');
+  assert.equal(g.s.hunt, true, 'but a prisoner seen outside their cell starts the hunt');
+  assert.ok(viewFor(g, 'prisoners').log.some((l) => /missing/.test(l.text)), 'everyone hears it');
 });
 
 test('open ground: a real Gaze hit sends the prisoner back to their cell, items kept (never a capture)', () => {
@@ -143,7 +150,6 @@ test('open ground: a real Gaze hit sends the prisoner back to their cell, items 
 
 test('indoors but visible: Spotted first, a second hit while Hunted sends them back', () => {
   const { g, t } = setupOnVisible(3, 1, false);
-  gazeOnce(g);
   const p = g.s.prisoners[0];
   p.tile = t; p.movedLastTurn = true;
   let r = gazeOnce(g);
@@ -158,7 +164,6 @@ test('indoors but visible: Spotted first, a second hit while Hunted sends them b
 
 test('Hunted lasts through the next two gazes, then clears', () => {
   const { g, t } = setupOnVisible(3, 1, false);
-  gazeOnce(g);
   const p = g.s.prisoners[0];
   p.tile = t; gazeOnce(g); // spotted
   const roofed = [...g.map.type.keys()].find((i) => g.map.roof[i] && g.map.type[i] === T.FLOOR);
@@ -188,7 +193,6 @@ test('Alarm: announced, lasts two rounds, and makes every real hit a capture to 
 
 test('feint: raises Dread, reveals nothing, looks like a cast to prisoners', () => {
   const { g, t } = setupOnVisible();
-  gazeOnce(g);
   g.s.prisoners[0].tile = t;
   endPrisoners(g);
   act(g, { type: 'commit' });
@@ -275,7 +279,8 @@ test('escape: walking out through an unlocked gate', () => {
 });
 
 function randomPlay(seed) {
-  const g = createGame({ seed, prisoners: [{ archetype: 'runner' }, { archetype: 'ghost' }, { archetype: 'brute' }] });
+  const g = createGame({ seed, startAt: 'night', prisoners: [{ archetype: 'runner' }, { archetype: 'ghost' }, { archetype: 'brute' }] });
+  g.s.hunt = true;
   const rng = makeRng(seed + 1);
   const dirs = ['N', 'E', 'S', 'W'];
   let steps = 0;
@@ -303,7 +308,7 @@ test('replay: one seed played twice gives an identical game', () => {
 test('views: the Watcher never sees free prisoners, decoys or who a cast touched', () => {
   const g = randomPlay(5);
   // rewind to a mid-game state by replaying a fresh game a few rounds
-  const h = createGame({ seed: 5, prisoners: [{ archetype: 'trickster' }, { archetype: 'ghost' }] });
+  const h = createGame({ seed: 5, startAt: 'night', prisoners: [{ archetype: 'trickster' }, { archetype: 'ghost' }] });
   const p = h.s.prisoners[0];
   act(h, { type: 'skill', target: p.tile + 2 });
   act(h, { type: 'end' }); act(h, { type: 'end' });
@@ -361,7 +366,7 @@ test('dawn scales with team size: bigger teams get a shorter night', () => {
   assert.equal(newGame(1, 5).s.dawn, 28);
   assert.equal(newGame(3, 5).s.dawn, 28);
   assert.equal(newGame(6, 5).s.dawn, 18);
-  assert.equal(createGame({ seed: 5, dawn: 9, prisoners: [{ archetype: 'ghost' }] }).s.dawn, 9, 'explicit dawn wins');
+  assert.equal(createGame({ seed: 5, dawn: 9, startAt: 'night', prisoners: [{ archetype: 'ghost' }] }).s.dawn, 9, 'explicit dawn wins');
 });
 
 test('Solitary lasts 4 rounds, then the prisoner is returned to their cell (a lone prisoner is not eliminated)', () => {
