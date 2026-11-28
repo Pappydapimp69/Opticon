@@ -65,6 +65,9 @@ echo
 echo "== camera controls (Q/E turn, Z/X zoom, capped rate, up stays up) =="
 node tests/camera-controls.mjs
 echo
+echo "== prisoner skills (Sprint, Listen, Freeze) and custody that holds =="
+node tests/prisoner-skills.mjs
+echo
 echo "== item legibility (every item says what it does and what to press next) =="
 node tests/item-legibility.mjs
 echo

@@ -23,6 +23,7 @@ export const KEYS = Object.freeze({
     brk: "Shift + the direction", item: "1", struggle: "F",
     rotate: "Q or E", bluff: "a number key 1-4 (N, E, S, W)", scan: "Space",
     double: "5", wide: "6", echo: "7", lock: "8", dispatch: "9", restore: "0",
+    sprint: "5", listen: "6", freeze: "7",
     camTurn: "Q and E (or drag)", camZoom: "Z and X (or scroll)",
   },
   gamepad: {
@@ -32,6 +33,7 @@ export const KEYS = Object.freeze({
     double: "RT on the 🎭 slot (LT picks)", wide: "RT on the 🔦 slot (LT picks)", echo: "RT on the 📡 slot (LT picks)",
     lock: "RT on the 🔒 slot (LT picks)", dispatch: "RT on the 🚨 slot (LT picks)", restore: "RT on the 💡 slot (LT picks)",
     camTurn: "the right stick (left/right)", camZoom: "the right stick (up/down)",
+    sprint: "RT on the 🏃 slot (LT picks)", listen: "RT on the 👂 slot (LT picks)", freeze: "RT on the 🫥 slot (LT picks)",
   },
   touch: {
     move: "the arrow pad", commit: "Commit", end: "End", view: "View", skip: "Skip",
@@ -39,6 +41,7 @@ export const KEYS = Object.freeze({
     rotate: "⟲ or ⟳", bluff: "N, E, S or W", scan: "Scan",
     double: "the 🎭 button", wide: "the 🔦 button", echo: "the 📡 button", lock: "the 🔒 button", dispatch: "the 🚨 button", restore: "the 💡 button",
     camTurn: "a one-finger drag", camZoom: "a pinch",
+    sprint: "the 🏃 button", listen: "the 👂 button", freeze: "the 🫥 button",
   },
 });
 
@@ -99,7 +102,9 @@ export const LESSONS = Object.freeze([
       { id: "feather", title: "🪶 Golden Feather", key: "item", on: "item", test: (e) => e.kind === "feather", calm: true, setup: { give: ["feather"] },
         text: (k) => `Press ${k.item} to spend the Golden Feather. For this round your Gaze readout shows where the eye is REALLY looking instead of "?". It is rare, so save it for when you still have moves to use the answer.` },
       { id: "flare", title: "🔥 Flare", key: "item", on: "item", test: (e) => e.kind === "flare", calm: true, setup: { give: ["flare"], place: "open" },
-        text: (k) => `Press ${k.item} to arm the Flare, then a direction to throw it. Every guard in the quadrant it lands in runs to the light and loses its next move. It is thrown, so it works even from a cell.` },
+        text: (k) => `Press ${k.item} to arm the Flare, then a direction to throw it. Every guard in the quadrant it lands in runs to the light and loses its next move. Thrown from a cell, it frees you.` },
+      { id: "skills", title: "👂 Your skills", key: "listen", on: "pskill", test: (e) => e.skill === "listen", calm: true,
+        text: (k) => `Besides items you carry three skills, each with a cooldown: ${k.sprint} Sprint (2 extra moves, but loud), ${k.listen} Listen (is the eye on your quadrant right now?), ${k.freeze} Freeze (stand still; the next scan cannot take you). Press ${k.listen} to Listen.` },
     ],
   },
   {
@@ -107,8 +112,8 @@ export const LESSONS = Object.freeze([
     title: "Getting caught",
     role: "Prisoner",
     steps: [
-      { id: "held", title: "Seized", key: "struggle", on: "struggle", calm: true, setup: { custody: true },
-        text: (k) => `You have been seized. Being caught is not over: Held in the top bar counts the 3 turns before you are processed for good. Press ${k.struggle} to fight the cuffs — free, but a long shot, and hopeless while a guard stands next to you.` },
+      { id: "held", title: "Seized", key: "end", on: "turnEnded", calm: true, setup: { custody: true },
+        text: (k) => `You have been seized, and the cuffs hold: you cannot walk and there is no fighting them. Held in the top bar counts the 3 turns before you are processed. The ways out are what you carry or who reaches you: a Shim, a Flare thrown from the cell, Forged Transfer papers for time, or a companion ending their turn beside you. Press ${k.end} to wait.` },
       { id: "transfer", title: "📋 Forged Transfer", key: "item", on: "item", test: (e) => e.kind === "transfer", calm: true, setup: { custody: true, give: ["transfer"] },
         text: (k) => `Press ${k.item} to use the Forged Transfer. It does not free you — it resets your clock to 3 turns, buying time for a friend or a flare.` },
       { id: "shim", title: "🧷 Shim", key: "item", on: "item", test: (e) => e.kind === "shim", calm: true, setup: { custody: true, give: ["shim"] },

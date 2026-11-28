@@ -15,10 +15,12 @@ import {
   objAt,
   isDoorOpen,
   ITEM_CAP,
-  struggle,
   guardOver,
   CUSTODY_TURNS,
   publicClaims,
+  usePrisonerSkill,
+  prisonerSkillUsable,
+  PRISONER_SKILLS,
 } from "./rules.js";
 import { ITEM_KINDS, OBJ } from "./map.js";
 import { costPath, stepToward } from "./pathfind.js";
@@ -268,21 +270,16 @@ function custodyTurn(game, p, rng, skill) {
   const tune = PRISONER_SKILL[skill] || PRISONER_SKILL.medium;
   if (p.items.includes(ITEM_KINDS.SHIM) && useItem(game, ITEM_KINDS.SHIM, null).ok) return;
 
-  const posted = !!guardOver(game, p);
-  if (posted && tune.useItems && p.items.includes(ITEM_KINDS.FLARE)) {
-    // Any direction that gives the flare somewhere to land; the pull is by
-    // quadrant, so the exact tile matters far less than getting it away.
+  // A Flare thrown from the cell frees you and drags the guards to where it
+  // lands. With bare-handed struggling gone, it and the Shim are the outs.
+  // Any direction that gives it somewhere to land will do.
+  if (p.items.includes(ITEM_KINDS.FLARE)) {
     for (let d = 0; d < 4; d++) {
-      if (useItem(game, ITEM_KINDS.FLARE, d).ok) break;
+      const r = useItem(game, ITEM_KINDS.FLARE, d);
+      if (r.ok) { if (r.freed) return; break; }
     }
   }
-
-  // Re-check: a flare that pulled the guard away makes this turn's struggle
-  // live, which is the entire point of carrying one.
-  if (!guardOver(game, p)) {
-    const r = struggle(game, rng);
-    if (r.ok && r.freed) return;
-  }
+  void tune; void rng;
 
   if (p.custody <= 1 && p.items.includes(ITEM_KINDS.TRANSFER)) {
     useItem(game, ITEM_KINDS.TRANSFER, null);
@@ -395,6 +392,7 @@ export function prisonerAITurn(game, rng = Math.random, skill = "medium") {
   // Rolled once per turn, not per tile: a fooled prisoner stays fooled for
   // the whole turn rather than re-guessing at every step.
   let belief = updateGazeBelief(game, p, tune);
+  const skilled = tune.useItems; // medium and hard use prisoner skills
 
   // FEATHER: the item buys certainty, and certainty is only worth spending on
   // when the prisoner is actually UNSURE and actually at risk. Spend it when
@@ -424,6 +422,23 @@ export function prisonerAITurn(game, rng = Math.random, skill = "medium") {
   // processed.
   const rescue = rescueTarget(game, p);
 
+  // Prisoner skills, decided from belief only (never the true facing).
+  if (skilled && !committed) {
+    const plan = costPath(game.map, p.x, p.y, exit.x, exit.y, null);
+    // FREEZE: standing lit where the eye probably looks, and one quiet step
+    // would not reach shadow. Better to be stone this turn.
+    if (prisonerSkillUsable(game, PRISONER_SKILLS.FREEZE) && isLit(game, p.x, p.y) &&
+        gazeRisk(game, belief, p.x, p.y) >= 0.5 && plan && plan.length > 1 && isLit(game, plan[1].x, plan[1].y)) {
+      usePrisonerSkill(game, PRISONER_SKILLS.FREEZE);
+      return { steps: 0, path: [], from: startPos };
+    }
+    // SPRINT: the eye is probably well away from where five steps would end.
+    if (prisonerSkillUsable(game, PRISONER_SKILLS.SPRINT) && plan && plan.length > 3) {
+      const end = plan[Math.min(5, plan.length - 1)];
+      if (gazeRisk(game, belief, end.x, end.y) < 0.15) usePrisonerSkill(game, PRISONER_SKILLS.SPRINT);
+    }
+  }
+
   while (p.mp > 0 && !isOver(game)) {
     // Prefer a route that avoids dangerous tiles; fall back to shortest.
     // Risk is a COST, not a wall. `committed` (the anti-stall state) drops it
@@ -447,7 +462,7 @@ export function prisonerAITurn(game, rng = Math.random, skill = "medium") {
     // eye probably is (this prisoner's belief, never the truth) and stay at
     // one quiet step if the walk would end where it is likely looking.
     // `quietRisk` is the tier's nerve; easy prisoners never hold back.
-    if (!committed && tune.quietRisk != null && stepsThisTurn === 1 && !p.muffled) {
+    if (!committed && tune.quietRisk != null && stepsThisTurn === 1 && !p.muffled && !p.sprinted) {
       const end = path[Math.min(p.mp, path.length - 1)];
       const nearExit = Math.abs(end.x - exit.x) + Math.abs(end.y - exit.y) === 0;
       if (!nearExit && gazeRisk(game, belief, end.x, end.y) >= tune.quietRisk) break;

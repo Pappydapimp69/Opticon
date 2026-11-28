@@ -70,7 +70,7 @@ export const ITEM_INFO = Object.freeze({
   [ITEM_KINDS.MUFFLE]: {
     weight: 3,
     label: "Muffle", icon: "🧣", requires: null, targeted: false,
-    blurb: "Silences this turn's movement, so you can run the full 3 tiles and leave nothing behind.",
+    blurb: "Silences this turn's movement: run the full 3 tiles quietly, with no noise mark and no loud turn for the eye to catch.",
     use: "spends the moment you press it",
   },
   [ITEM_KINDS.LOCKPICK]: {
@@ -82,7 +82,7 @@ export const ITEM_INFO = Object.freeze({
   [ITEM_KINDS.CUTTERS]: {
     weight: 3,
     label: "Cutters", icon: "✂️", requires: OBJ.SWITCH, targeted: true,
-    blurb: "Kills a whole bank of lights for good. The gaze cannot capture you on a dark tile.",
+    blurb: "Kills a whole bank of lights for good, and the tower cannot restore it. Dark and quiet, the gaze cannot take you.",
     use: "stand next to a light switch and pick its direction",
   },
   [ITEM_KINDS.FEATHER]: {
@@ -109,7 +109,7 @@ export const ITEM_INFO = Object.freeze({
   [ITEM_KINDS.FLARE]: {
     weight: 2,
     label: "Flare", icon: "🔥", requires: null, targeted: true,
-    blurb: "Burns bright enough to pull every guard in that quadrant toward it and cost them their next move.",
+    blurb: "Pulls every guard in that quadrant to where it lands and costs them a move. Thrown from a cell, you slip away under it.",
     use: "pick the direction to throw it",
   },
 });
@@ -142,7 +142,11 @@ export const MAP_DEFAULTS = Object.freeze({
   ringThickness: 3,
   border: 1, // outer bounding wall thickness
   prisonerCount: 1, // how many spawn points to place (map.spawns); map.spawn stays the primary one either way
-  itemCount: 5, // one-use prisoner pickups scattered on floor (map.items)
+  // One-use prisoner pickups scattered on floor (map.items). 10, up from 5:
+  // five across a 35x35 building, shared with two companions who pick them up
+  // too, meant most players met one or two a game and almost never a custody
+  // item, which made custody luck rather than preparation.
+  itemCount: 10,
 });
 
 export function computeGridSize(cfg = MAP_DEFAULTS) {

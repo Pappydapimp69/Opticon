@@ -30,6 +30,11 @@ import {
   spawnGuards,
   addNoise,
   turnIsNoisy,
+  usePrisonerSkill,
+  prisonerSkillUsable,
+  PRISONER_SKILLS,
+  PRISONER_SKILL_INFO,
+  ITEM_CAP,
 } from "./rules.js";
 import { playWatcherTurn, scoreDirections, DIFFICULTY } from "./watcherAI.js";
 import { prisonerAITurn } from "./prisonerAI.js";
@@ -39,7 +44,7 @@ import { Audio } from "./audio.js";
 import { UI } from "./ui.js";
 import { Tutorial, LESSONS } from "./tutorial.js";
 
-const BUILD = "beta-0.63.0";
+const BUILD = "beta-0.64.0";
 
 // AI companions: single-player modes field a small GROUP of prisoners (the
 // design doc's "Population Scaling" — more prisoners means more paranoia,
@@ -823,8 +828,8 @@ function updateCommitButton() {
     // (counting steps already taken) is exposed to the eye where it already
     // looks, so the choice has to be visible while it is still a choice.
     const p = g.prisoners[g.activePrisoner];
-    const loud = app.stagedPath.length && p && !p.muffled && exposureTier() !== "easy" &&
-      (p.stepsThisTurn || 0) + app.stagedPath.length >= 2;
+    const loud = app.stagedPath.length && p && exposureTier() !== "easy" &&
+      (p.sprinted || (!p.muffled && (p.stepsThisTurn || 0) + app.stagedPath.length >= 2));
     btn.textContent = app.stagedPath.length ? (loud ? "Commit · Loud" : "Commit · Quiet") : "End Turn";
     btn.classList.toggle("loud", !!loud);
   } else {
@@ -877,7 +882,7 @@ function hintFor() {
     if (prisoner) {
       return staged
         ? "Stick / D-pad: extend or undo the path  ·  A: commit the move  ·  Start: change view"
-        : "Left stick / D-pad: plan a path  ·  A: end turn  ·  Hold RB + direction: break a window" + (carrying ? "  ·  LT: pick item, RT: use" : "") + "  ·  Right stick: camera  ·  Start: change view";
+        : "Left stick / D-pad: plan a path  ·  A: end turn  ·  Hold RB + direction: break a window  ·  LT: pick item or skill, RT: use  ·  Right stick: camera  ·  Start: change view";
     }
     return "LB / RB: aim the gaze (A confirms)  ·  D-pad: bluff/target, matched to the screen  ·  LT: pick skill, RT: arm/use  ·  A: scan & end turn  ·  Start: change view";
   }
@@ -885,14 +890,14 @@ function hintFor() {
     if (prisoner) {
       return staged
         ? "Tap arrows to extend/undo the path  ·  Commit: move for real  ·  View: change camera"
-        : "Tap arrows to plan a path  ·  💥: arm a window break, then tap a direction" + (carrying ? "  ·  tap an item, then a direction" : "") + "  ·  End: end turn  ·  View: change camera";
+        : "Tap arrows to plan a path  ·  💥: arm a window break, then tap a direction" + (carrying ? "  ·  tap an item, then a direction" : "") + "  ·  tap a skill  ·  End: end turn  ·  View: change camera";
     }
     return "Rotate / bluff with the buttons  ·  tap a skill to arm/use it  ·  targeted skills then need a direction  ·  Scan: end turn";
   }
   if (prisoner) {
     return staged
       ? "WASD / arrows: extend or undo the path  ·  Space: commit the move  ·  V: view"
-      : "WASD / arrows: plan a path  ·  Shift + direction: break a window" + (carrying ? "  ·  1-2: use an item" : "") + "  ·  Space: end turn  ·  Q/E: turn camera  ·  Z/X: zoom  ·  V: view";
+      : "WASD / arrows: plan a path  ·  Shift+dir: break a window" + (carrying ? "  ·  1-2: items" : "") + "  ·  5-7: skills  ·  Space: end turn  ·  Q/E, Z/X: camera  ·  V: view";
   }
   return "Q / E: aim the gaze (Space confirms)  ·  1-4: bluff/target  ·  5-0: skills  ·  Space: scan & end turn  ·  V: view";
 }
@@ -1163,7 +1168,17 @@ function handlePrisonerIntent(intent, arg) {
     return;
   }
   if (intent === "struggle") {
-    doStruggle();
+    // Kept as a key so a player reaching for it is told why it does nothing.
+    const g = app.game;
+    const p = g && g.prisoners[g.activePrisoner];
+    app.audio.play("blocked");
+    app.ui.hint(p && p.custody
+      ? "The cuffs hold — there is no fighting them. A Shim or a Flare frees you; a companion beside you does too."
+      : "Nothing to fight — you are not in custody.");
+    return;
+  }
+  if (intent === "pskill") {
+    doPrisonerSkill(Object.values(PRISONER_SKILLS)[arg]);
     return;
   }
   if (intent === "item") {
@@ -1177,7 +1192,9 @@ function handlePrisonerIntent(intent, arg) {
     return;
   }
   if (intent === "useSlot") {
-    armItemSlot(padSlot);
+    // The pad's slot row on the Prisoner's turn: the item belt, then skills.
+    if (padSlot < ITEM_CAP) armItemSlot(padSlot);
+    else doPrisonerSkill(Object.values(PRISONER_SKILLS)[padSlot - ITEM_CAP]);
     return;
   }
   if (intent === "break") {
@@ -1251,7 +1268,7 @@ function updateCustodyUI() {
   const held = !!(p && p.custody > 0);
   const pad = document.getElementById("prisonerControls");
   const btn = document.getElementById("struggleBtn");
-  if (btn) btn.classList.toggle("hidden", !held);
+  if (btn) btn.classList.add("hidden"); // no bare-handed escape any more
   if (pad) pad.classList.toggle("cuffed", held);
   // The stat rail and hint bar are refreshed from handleIntent, i.e. only when
   // the player does something. Custody starts and ends on turns that are NOT
@@ -1482,13 +1499,12 @@ function updateItemBar() {
 // whether a guard is posted, because that single fact flips the right move
 // from "struggle" to "you need an item".
 function custodyHint(p, scheme = app.input?.activeScheme || "keyboard") {
-  const fight = scheme === "gamepad" ? "X" : scheme === "touch" ? "Struggle" : "F";
   const end = scheme === "gamepad" ? "A" : scheme === "touch" ? "End" : "Space";
+  const items = scheme === "gamepad" ? "RT" : scheme === "touch" ? "tap an item" : "1-2";
   const turns = `${p.custody} turn${p.custody === 1 ? "" : "s"} before processing`;
-  if (guardOver(app.game, p)) {
-    return `⛓️ HELD — ${turns}  ·  a guard is posted: struggling will not work  ·  ${fight}: try anyway  ·  ${end}: end turn`;
-  }
-  return `⛓️ HELD — ${turns}  ·  ${fight}: fight the cuffs  ·  1-2: spend an item  ·  ${end}: end turn`;
+  // No bare-handed way out: the cuffs hold. What frees you is what you carry
+  // or who reaches you.
+  return `⛓️ HELD — ${turns}  ·  no way out bare-handed  ·  ${items}: Shim or Flare frees you, Transfer buys time  ·  a companion beside you frees you  ·  ${end}: end turn`;
 }
 
 // The prisoner-side twin of targetedSkillHint: an armed item is waiting on a
@@ -1620,10 +1636,76 @@ function nearestOpenDoorInGaze(g) {
 // rendered for whoever is legitimately BEING the Watcher right now, so a
 // hotseat prisoner can never read the tower's readiness off the screen.
 let _skillBarSig = "";
+// The Prisoner's own skill row, in the same slot as the Watcher's (only one
+// role acts at a time). Keys 5-7; on a pad the slot cursor runs over the item
+// belt and then these.
+function renderPrisonerSkills(bar, g) {
+  const p = g.prisoners[g.activePrisoner];
+  const entries = Object.values(PRISONER_SKILLS).map((s, i) => ({
+    skill: s, i, cd: (p && p.pskills && p.pskills[s]) || 0, usable: prisonerSkillUsable(g, s),
+  }));
+  const sig = "P|" + entries.map((e) => `${e.skill}:${e.cd}:${e.usable ? 1 : 0}`).join("|") + `|${padSlot}|${p && p.custody}`;
+  if (sig === _skillBarSig) return;
+  _skillBarSig = sig;
+  bar.classList.remove("empty");
+  bar.innerHTML = entries.map((e) => {
+    const info = PRISONER_SKILL_INFO[e.skill];
+    const cls = (e.cd > 0 ? " cooling" : e.usable ? "" : " unusable") + (padSlot === ITEM_CAP + e.i ? " padsel" : "");
+    const badge = e.cd > 0 ? `<span class="cd">${e.cd}</span>` : `<span class="ik">${info.key}</span>`;
+    const title = `${info.label}: ${info.blurb}`;
+    return `<button class="item-chip skill-chip pskill-chip${cls}" data-pskill="${e.i}" title="${title}" aria-label="${title}">` +
+      `<span class="ic">${info.icon}</span>${badge}<span class="iname">${info.label}</span></button>`;
+  }).join("");
+  bar.querySelectorAll("[data-pskill]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      handleIntent("pskill", Number(btn.getAttribute("data-pskill")));
+    });
+  });
+}
+
+function doPrisonerSkill(skill) {
+  const g = app.game;
+  if (!g || g.turn !== "Prisoner" || !humanControlsPrisoner() || !skill) return;
+  const info = PRISONER_SKILL_INFO[skill];
+  if (skill === PRISONER_SKILLS.FREEZE && app.stagedPath.length) {
+    app.audio.play("blocked");
+    app.ui.hint("Freeze means standing still — clear your planned path first.");
+    return;
+  }
+  const r = usePrisonerSkill(g, skill);
+  _skillBarSig = "";
+  if (!r.ok) {
+    app.audio.play("blocked");
+    app.ui.hint(r.reason === "cooling-down" ? `${info.label} is recovering (${r.cd} turn${r.cd === 1 ? "" : "s"})`
+      : r.reason === "held" ? "Not while you are held."
+      : r.reason === "already-moved" ? "Freeze only works before you have moved this turn."
+      : `${info.label} cannot be used right now`);
+    return;
+  }
+  app.tutorial?.emit("pskill", { skill });
+  app.audio.play("skill");
+  if (r.event === "sprint") {
+    app.ui.banner("🏃 Sprinting — 2 extra moves, and this turn is loud", "prisoner", 2600);
+  } else if (r.event === "listen") {
+    app.ui.banner(r.covered
+      ? "👂 The eye is ON your quadrant — a loud move here gets caught"
+      : "👂 The eye is NOT on your quadrant right now", r.covered ? "bad" : "good", 3200);
+  } else if (r.event === "freeze") {
+    app.ui.banner("🫥 Frozen — the next scan cannot take you", "prisoner", 2600);
+    doEndPrisonerTurn();
+    return;
+  }
+  app.ui.updateHud(g, app.viewMode, humanLabel(), shouldShowWatcherInfo(), humanControlsCurrentTurn(), app.stagedFacing, shouldRevealGaze());
+  app.ui.hint(hintFor());
+  updateCommitButton();
+}
+
 function updateSkillBar() {
   const bar = document.getElementById("skillBar");
   if (!bar) return;
   const g = app.game;
+  if (g && g.turn === "Prisoner" && humanControlsPrisoner()) { renderPrisonerSkills(bar, g); return; }
   const show = g && g.turn === "Watcher" && humanControlsWatcher() && shouldShowWatcherInfo();
   if (!show) {
     if (_skillBarSig !== "") {
@@ -1788,6 +1870,14 @@ function stagePathExtend(dir) {
   const g = app.game;
   if (!g || g.turn !== "Prisoner") return;
   const p = g.prisoners[g.activePrisoner];
+  // Held means held: no planning a walk you cannot take. Planning used to
+  // work in custody, drawing a path on the floor that the commit then
+  // silently refused, which read as being able to walk out of a cell.
+  if (p.custody) {
+    app.audio.play("blocked");
+    app.ui.hint(custodyHint(p));
+    return;
+  }
   const path = app.stagedPath;
 
   // Opposite of the last staged step: undo it (planning backtrack).

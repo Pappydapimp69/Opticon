@@ -157,7 +157,7 @@ const DIRS = ["North", "East", "South", "West"];
   // The narrow gate: facing only. Everything else stays Watcher-only.
   const leak = await page.evaluate(() => ({
     watcherInfo: window.__opticon.game.watcher.bluff,
-    skillBarEmpty: document.getElementById("skillBar").classList.contains("empty"),
+    skillBarEmpty: document.querySelectorAll("#skillBar [data-skill]").length === 0, // no WATCHER chips (the Prisoner's own row may show)
     suspicionEmpty: document.getElementById("suspicionHud").classList.contains("empty"),
   }));
   check(leak.skillBarEmpty, "the Watcher's skill readiness stays hidden");

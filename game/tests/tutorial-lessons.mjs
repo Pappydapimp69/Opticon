@@ -152,7 +152,8 @@ const SCREEN_KEYS = ["KeyW", "KeyD", "KeyS", "KeyA"];
     else if (id === "lockpick") await useAimed([await dirTo("door")]);
     else if (id === "cutters") await useAimed([await dirTo("switch")]);
     else if (id === "muffle" || id === "feather" || id === "transfer" || id === "shim") await press("Digit1", 250);
-    else if (id === "held") await press("KeyF", 250);
+    else if (id === "held") { await press("Space", 300); await myTurn("Prisoner"); }
+    else if (id === "skills") await press("Digit6", 250);
   };
   async function playPrisonerLesson(label) {
     let guard = 0, last = null;

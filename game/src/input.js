@@ -5,7 +5,9 @@
 // cursor used to wrap at 4 while SKILLS had grown to 5 entries, so no
 // amount of LT presses could ever land on it. Cycling past an item's own
 // (smaller) count is harmless — armItemSlot() no-ops on an empty slot.
-const PAD_SLOT_COUNT = 5;
+// Six: the Watcher's six skills, or the Prisoner's two items plus three
+// skills. It was 5, which left the Watcher's sixth skill unreachable on a pad.
+const PAD_SLOT_COUNT = 6;
 
 // input.js — Unified input: keyboard, on-screen touch buttons, gamepad.
 // All dispatch is by `mode` ('intro' | 'menu' | 'game') so the same devices
@@ -120,9 +122,11 @@ export class Input {
       Digit3: () => this.onIntent("bluff", 2), Digit4: () => this.onIntent("bluff", 3),
       // 5-0: Watcher skills. Prisoner-turn presses are ignored by
       // handlePrisonerIntent, same one-role-per-turn split as 1-4 above.
-      Digit5: () => this.onIntent("skill", "doubleBluff"),
-      Digit6: () => this.onIntent("skill", "wideScan"),
-      Digit7: () => this.onIntent("skill", "echo"),
+      // On the Prisoner's turn 5-7 are the prisoner's own skills instead
+      // (same one-role-per-turn split as 1-4).
+      Digit5: () => { this.onIntent("skill", "doubleBluff"); this.onIntent("pskill", 0); },
+      Digit6: () => { this.onIntent("skill", "wideScan"); this.onIntent("pskill", 1); },
+      Digit7: () => { this.onIntent("skill", "echo"); this.onIntent("pskill", 2); },
       Digit8: () => this.onIntent("skill", "lock"),
       Digit9: () => this.onIntent("skill", "dispatch"),
       Digit0: () => this.onIntent("skill", "restore"),

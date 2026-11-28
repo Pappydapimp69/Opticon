@@ -163,6 +163,7 @@ section("capture seizes; the clock is what kills");
   guard.quadrant = quadrantOf(g, landing.x, landing.y);
   const r = useItem(g, ITEM_KINDS.FLARE, dir);
   check(r.ok, "the flare can be thrown from inside a cell — unlike every other world item");
+  check(r.freed && !p.custody, "and thrown from a cell, it frees you");
   check(r.pulled === 1, `it pulls the quadrant's guards (${r.pulled})`);
   check(guard.x === landing.x && guard.y === landing.y, "onto the tile it landed on");
   check(!guardOver(g, p), "so the guard that was standing over them is gone");
@@ -170,29 +171,18 @@ section("capture seizes; the clock is what kills");
   const apBefore = guard.ap;
   moveGuards(g);
   check(guard.ap === apBefore, "being fooled costs the guard no action points, only the turn");
-  // And the whole point: the struggle that was hopeless is now live.
-  p.struggledThisTurn = false;
-  check(struggle(g, () => 0).freed === true, "the struggle it bought actually works");
 }
 
-// ---- 8. Struggling: free, poor, and hopeless under a guard ---------------
+// ---- 8. Caught means held: no bare-handed way out ------------------------
+// 161 of 169 releases in 150 AI games used to come from a 15% struggle roll,
+// so custody was luck. Now even a perfect roll does nothing.
 {
   const g = build();
   const p = g.prisoners[0];
   p.custody = CUSTODY_TURNS;
-  check(struggle(g, () => 0).freed === true, "a good roll gets a hand free");
-
-  const g2 = build();
-  const q = g2.prisoners[0];
-  q.custody = CUSTODY_TURNS;
-  check(struggle(g2, () => 0.99).freed === false, "a bad roll does not");
-  check(struggle(g2, () => 0).ok === false, "and there is only one attempt per turn");
-
-  // The compounding check — the number that actually decides how much capture
-  // means. Three turns at STRUGGLE_CHANCE is not STRUGGLE_CHANCE.
-  const overThree = 1 - Math.pow(1 - STRUGGLE_CHANCE, CUSTODY_TURNS);
-  check(overThree < 0.5,
-    `bare-handed escape stays a long shot over the full clock (${(overThree * 100).toFixed(0)}%)`);
+  check(STRUGGLE_CHANCE === 0, "there is no bare-handed escape chance");
+  check(struggle(g, () => 0).freed === false, "even a perfect roll does not get a hand free");
+  check(p.custody === CUSTODY_TURNS, "and the prisoner is still held");
 }
 
 // ---- 9. A guard on the cell stands watch, and pays for it ----------------
@@ -271,8 +261,9 @@ section("capture seizes; the clock is what kills");
   watcherScan(g);
   check(p.custody === CUSTODY_TURNS, "seized on a lit, watched tile");
   g.turn = "Prisoner";
-  const r = struggle(g, () => 0);
-  check(r.freed, "they work loose");
+  p.items = [ITEM_KINDS.SHIM];
+  const r = useItem(g, ITEM_KINDS.SHIM, null);
+  check(r.ok && !p.custody, "they slip the cuffs with a Shim");
   check(p.graceTurns === RELEASE_GRACE_TURNS,
     `and carry ${RELEASE_GRACE_TURNS} turns of grace (got ${p.graceTurns})`);
   check(p.mp === MP_PER_TURN,
@@ -301,8 +292,9 @@ section("capture seizes; the clock is what kills");
   g.watcher.facing = 0;
   g.turn = "Prisoner";
   p.custody = CUSTODY_TURNS;
-  const freed = struggle(g, () => 0);
-  check(freed.freed, "they work loose on their own turn");
+  p.items = [ITEM_KINDS.SHIM];
+  const freed = useItem(g, ITEM_KINDS.SHIM, null);
+  check(freed.ok && !p.custody, "they slip the cuffs on their own turn");
 
   // Walk the whole group round once, refreshing the noise so exposure never
   // lapses for a reason other than the rule under test. Count the scans that

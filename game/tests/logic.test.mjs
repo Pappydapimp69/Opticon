@@ -41,6 +41,10 @@ import {
   publicClaims,
   turnIsNoisy,
   darkLampGroups,
+  usePrisonerSkill,
+  prisonerSkillUsable,
+  PRISONER_SKILLS,
+  PRISONER_SKILL_INFO,
 } from "../src/rules.js";
 import { playWatcherTurn, blendSuspicion, pickSkills, pickRestoreQuadrant } from "../src/watcherAI.js";
 import { prisonerAITurn } from "../src/prisonerAI.js";
@@ -1360,6 +1364,76 @@ section("making noise: a loud turn is exposed to the scan that answers it, where
   prisonerAITurn(ai, makeRng(3), "medium");
   const qa = quadrantOf(ai, ap.lastLoud.x, ap.lastLoud.y);
   ok(ap.gazeBelief[qa] > 0.3, `a medium AI expects the eye where it last made noise (${ap.gazeBelief[qa].toFixed(2)})`);
+}
+
+
+section("prisoner skills: Sprint, Listen, Freeze");
+{
+  const m = generateMap(4);
+  const fresh = () => {
+    const g = createGame(m, { graceRounds: 0 });
+    return { g, p: g.prisoners[0] };
+  };
+  // SPRINT: two more moves, and the turn is loud even after one step.
+  {
+    const { g, p } = fresh();
+    const r = usePrisonerSkill(g, PRISONER_SKILLS.SPRINT);
+    ok(r.ok && p.mp === MP_PER_TURN + 2, `sprint adds two moves (${p.mp})`);
+    ok(!prisonerSkillUsable(g, PRISONER_SKILLS.SPRINT), "and cannot be stacked the same turn");
+    p.muffled = true;
+    endPrisonerTurn(g);
+    ok(p.loud, "a sprinting turn is loud even without moving and even muffled");
+    ok(p.pskills.sprint === PRISONER_SKILL_INFO.sprint.cooldown, "sprint goes on cooldown");
+  }
+  // Cooldowns count the prisoner's OWN turns.
+  {
+    const { g, p } = fresh();
+    usePrisonerSkill(g, PRISONER_SKILLS.SPRINT);
+    const cd = p.pskills.sprint;
+    let own = 0;
+    for (let i = 0; i < 40 && p.pskills.sprint > 0; i++) {
+      endPrisonerTurn(g); endWatcherTurn(g);
+      if (g.activePrisoner === 0) own++;
+    }
+    ok(own === cd, `the cooldown runs out after ${cd} of their own turns (${own})`);
+  }
+  // LISTEN: answers with the truth about the eye on your quadrant, costs no move.
+  {
+    const { g, p } = fresh();
+    const q = quadrantOf(g, p.x, p.y);
+    g.watcher.facing = q;
+    const yes = usePrisonerSkill(g, PRISONER_SKILLS.LISTEN);
+    ok(yes.ok && yes.covered === true && p.mp === MP_PER_TURN, "listen says the eye is on you when it is, and costs no move");
+    const { g: g2, p: p2 } = fresh();
+    g2.watcher.facing = (quadrantOf(g2, p2.x, p2.y) + 2) % 4;
+    ok(usePrisonerSkill(g2, PRISONER_SKILLS.LISTEN).covered === false, "and says it is not when it is looking away");
+  }
+  // FREEZE: only before moving; the answering scan cannot take you, lit.
+  {
+    const { g, p } = fresh();
+    for (const l of m.lights) g.lightState[l.group] = true;
+    let lit = null;
+    for (let y = 1; y < m.size - 1 && !lit; y++) for (let x = 1; x < m.size - 1 && !lit; x++) {
+      if (isLit(g, x, y) && isWalkable(g, x, y) && m.objects[y][x] === OBJ.NONE) lit = { x, y };
+    }
+    p.x = lit.x; p.y = lit.y; p.startTurnPos = { ...lit };
+    g.watcher.facing = quadrantOf(g, p.x, p.y);
+    ok(usePrisonerSkill(g, PRISONER_SKILLS.FREEZE).ok && p.mp === 0, "freeze stops you where you stand");
+    endPrisonerTurn(g);
+    ok(!watcherScan(g, "hard").caught, "a frozen prisoner, lit and in the wedge, is not taken");
+    endWatcherTurn(g);
+    ok(!p.frozen, "freeze covers that one scan only");
+    const { g: g3 } = fresh();
+    const p3 = g3.prisoners[0];
+    let d = 0; while (d < 4 && !moveActivePrisoner(g3, d).ok) d++;
+    if ((p3.stepsThisTurn || 0) > 0) ok(!usePrisonerSkill(g3, PRISONER_SKILLS.FREEZE).ok, "freeze is refused once you have moved");
+  }
+  // Not from a cell.
+  {
+    const { g, p } = fresh();
+    p.custody = 3;
+    ok(Object.values(PRISONER_SKILLS).every((s2) => !usePrisonerSkill(g, s2).ok), "no skill works while held");
+  }
 }
 
 // --- Summary --------------------------------------------------------------

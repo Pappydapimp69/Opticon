@@ -138,7 +138,15 @@ function check(cond, label) {
   if (pickup.skipped) {
     console.log("  (no item with a walkable west neighbour on this seed — pickup path skipped)");
   } else {
-    await page.keyboard.press("KeyD"); // stage a step east onto the item
+    // Movement is camera-relative, so "east" is whichever key the live camera
+    // maps to east from this tile, not always D (opticon#E42: never test only
+    // the identity pose).
+    const eastKey = await page.evaluate((t) => {
+      const r = window.__opticon.renderer;
+      for (let s = 0; s < 4; s++) if (r.screenDirToWorld(s, { x: t.x - 1, y: t.y }) === 1) return ["KeyW", "KeyD", "KeyS", "KeyA"][s];
+      return "KeyD";
+    }, pickup);
+    await page.keyboard.press(eastKey); // stage a step east onto the item
     await page.waitForTimeout(200);
     await page.keyboard.press("Space"); // commit
     await page.waitForTimeout(700);

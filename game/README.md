@@ -28,7 +28,7 @@ cd game && python3 -m http.server 8000
   Watcher's turn.
 - **Tutorial** — six short lessons, picked from the menu: Basics (plan,
   commit, end turn, noise, light, camera, escape) · Doors, lights & windows ·
-  Using items (every item) · Getting caught (struggle, Transfer, Shim, Loose) ·
+  Using items (every item) · Getting caught (held, Transfer, Shim, Loose) ·
   Guards · Playing the Watcher (aim, bluff, scan, noise, every skill). The eye
   cannot catch you while a lesson teaches; `Esc` / gamepad Back / Skip leaves
   at any time. Never counted in your record.
@@ -56,6 +56,11 @@ Touch buttons and gamepads (D-pad/stick, A, LB/RB, face buttons) also work.
   it cannot hear you and turn to catch you in the same breath.
 - **Doors** open silently (1 move). **Switches** toggle nearby **lights**
   (dark = safe, lit = exposed). Reach the **gate** in the outer ring to escape.
+- **Caught means held**: no bare-handed escape. A Shim or a Flare frees you,
+  Forged Transfer papers buy time, a companion beside you frees you.
+- **Prisoner skills** (keys 5-7, cooldowns): Sprint (+2 moves, loud), Listen
+  (is the eye on your quadrant?), Freeze (stand still; the next scan cannot
+  take you).
 - Fairness rails: the Watcher never sees prisoners directly; the first round is a
   grace period; you spawn in shadow.
 

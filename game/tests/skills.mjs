@@ -265,8 +265,14 @@ async function startAs(page, btn) {
   const hotseatTurn = await p2.evaluate(() => window.__opticon.game.turn);
   check(hotseatTurn === "Prisoner", "hotseat opens on the Prisoner's turn");
   await p2.waitForTimeout(300);
-  const barHiddenForPrisoner = await p2.$eval("#skillBar", (el) => el.classList.contains("empty") && el.innerHTML === "");
-  check(barHiddenForPrisoner, "skill bar is empty on the hotseat Prisoner's turn (no readiness leak)");
+  // The Prisoner's turn shows the Prisoner's OWN skills, and none of the
+  // Watcher's (whose readiness would leak the tower's plans).
+  const bar = await p2.$eval("#skillBar", (el) => ({
+    watcherChips: el.querySelectorAll("[data-skill]").length,
+    prisonerChips: el.querySelectorAll("[data-pskill]").length,
+  }));
+  check(bar.watcherChips === 0, "no Watcher skill shows on the hotseat Prisoner's turn (no readiness leak)");
+  check(bar.prisonerChips === 3, `the Prisoner's own three skills show instead (got ${bar.prisonerChips})`);
   const suspicionHiddenForPrisoner = await p2.$eval("#suspicionHud", (el) => el.classList.contains("empty") && el.innerHTML === "");
   check(suspicionHiddenForPrisoner, "suspicion HUD is empty on the hotseat Prisoner's turn too");
 

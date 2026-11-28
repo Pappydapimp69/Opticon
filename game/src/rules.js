@@ -40,6 +40,29 @@ export const SKILL_INFO = Object.freeze({
   [SKILLS.DISPATCH]: { label: "Dispatch guards", icon: "🚨", cooldown: 4 },
   [SKILLS.RESTORE]: { label: "Restore power", icon: "💡", cooldown: 4 },
 });
+// Prisoner skills. The Watcher has a skill bar; prisoners had only what they
+// found. These are always carried and gated by a cooldown counted in the
+// prisoner's OWN turns, and each one is a different answer to the core
+// choice of a turn, quiet or fast under an eye you cannot see:
+//  - SPRINT: two extra moves this turn, but the turn is loud whatever you do.
+//  - LISTEN: learn whether the eye is on your quadrant right now (the facing
+//    a loud turn is judged against), without spending a move.
+//  - FREEZE: stand perfectly still; the scan that answers this turn cannot
+//    take you, lit or not. Only before you have moved, and guards still can.
+export const PRISONER_SKILLS = Object.freeze({
+  SPRINT: "sprint",
+  LISTEN: "listen",
+  FREEZE: "freeze",
+});
+export const PRISONER_SKILL_INFO = Object.freeze({
+  [PRISONER_SKILLS.SPRINT]: { label: "Sprint", icon: "🏃", cooldown: 4, key: "5",
+    blurb: "Two extra moves this turn, but the turn is loud, Muffle or not." },
+  [PRISONER_SKILLS.LISTEN]: { label: "Listen", icon: "👂", cooldown: 4, key: "6",
+    blurb: "Tells you whether the eye is on your quadrant right now. Costs no move." },
+  [PRISONER_SKILLS.FREEZE]: { label: "Freeze", icon: "🫥", cooldown: 5, key: "7",
+    blurb: "Hold still and end your turn: the next scan cannot take you, even lit. Guards still can." },
+});
+
 // ---- Guards: pawns on an action bar --------------------------------------
 // Guards were the game and shouldn't have been: measured over 300 games/tier,
 // they made 83% of all captures on hard and 75% on medium, against the tower
@@ -89,7 +112,13 @@ export const CUSTODY_TURNS = 3;
 // with empty hands is a real long shot rather than the default, and the items
 // are what actually answer a cell. The point was never that custody is
 // survivable; it is that it is survivable IF YOU PREPARED.
-export const STRUGGLE_CHANCE = 0.15;
+// Bare-handed escape is gone (0). Measured over 150 AI games a tier, 161 of
+// 169 releases came from this roll and 8 from a Shim: custody was luck, not
+// the "survivable IF YOU PREPARED" it was meant to be. Being seized now holds
+// you; the ways out are the ones you carry or arrange (Shim, Flare, Forged
+// Transfer for time, a companion at your side). Kept as a constant so the
+// rule stays explicit.
+export const STRUGGLE_CHANCE = 0;
 // Immunity from the GAZE after getting out, counted in the released prisoner's
 // OWN turns — the turn they broke free on, and the one after it.
 //
@@ -134,6 +163,11 @@ export function createGame(map, opts = {}) {
       // complete refuge (91% of AI turns ended dark; 95% walked 2-3 tiles).
       loud: false,
       brokeWindowThisTurn: false,
+      // Prisoner skill cooldowns (own turns left; 0 === ready) and this
+      // turn's skill flags. `frozen` lasts until the scan that answers it.
+      pskills: Object.keys(PRISONER_SKILL_INFO).reduce((m, k) => ((m[k] = 0), m), {}),
+      sprinted: false,
+      frozen: false,
       alive: true,
       escaped: false,
       // Turns of custody remaining. 0 === free. Held prisoners are still
@@ -475,12 +509,64 @@ export function struggle(game, rng = Math.random) {
     logMsg(game, `Prisoner ${p.id + 1} thrashes — a guard's hand holds them down.`);
     return { ok: true, freed: false, blockedBy: "guard" };
   }
-  if (rng() < STRUGGLE_CHANCE) {
+  if (STRUGGLE_CHANCE > 0 && rng() < STRUGGLE_CHANCE) {
     release(game, p, "worked a hand free");
     return { ok: true, freed: true };
   }
   logMsg(game, `Prisoner ${p.id + 1} strains against the cuffs — nothing gives.`);
   return { ok: true, freed: false };
+}
+
+// ---- Prisoner skills -------------------------------------------------------
+
+export function prisonerSkillReady(p, skill) {
+  return !!p && !!p.pskills && (p.pskills[skill] || 0) === 0;
+}
+
+// Ready AND able to do something right now (opticon#E15: two gates, one
+// combined predicate that every consumer reads). A refused use is free.
+export function prisonerSkillUsable(game, skill) {
+  if (game.turn !== "Prisoner" || game.status !== "playing") return false;
+  const p = game.prisoners[game.activePrisoner];
+  if (!p || !p.alive || p.escaped || p.custody) return false;
+  if (!PRISONER_SKILL_INFO[skill] || !prisonerSkillReady(p, skill)) return false;
+  if (skill === PRISONER_SKILLS.SPRINT) return !p.sprinted;
+  if (skill === PRISONER_SKILLS.FREEZE) return (p.stepsThisTurn || 0) === 0 && !p.frozen;
+  return true;
+}
+
+export function usePrisonerSkill(game, skill) {
+  if (game.turn !== "Prisoner" || game.status !== "playing") return { ok: false, reason: "not-your-turn" };
+  const p = game.prisoners[game.activePrisoner];
+  if (!PRISONER_SKILL_INFO[skill]) return { ok: false, reason: "unknown-skill" };
+  if (p.custody) return { ok: false, reason: "held" };
+  if (!prisonerSkillReady(p, skill)) return { ok: false, reason: "cooling-down", cd: p.pskills[skill] };
+  if (!prisonerSkillUsable(game, skill)) {
+    return { ok: false, reason: skill === PRISONER_SKILLS.FREEZE ? "already-moved" : "unusable" };
+  }
+  const spend = () => { p.pskills[skill] = PRISONER_SKILL_INFO[skill].cooldown; };
+
+  if (skill === PRISONER_SKILLS.SPRINT) {
+    p.mp += 2;
+    p.sprinted = true;
+    spend();
+    logMsg(game, `Prisoner ${p.id + 1} breaks into a run.`);
+    return { ok: true, event: "sprint", mp: p.mp };
+  }
+  if (skill === PRISONER_SKILLS.LISTEN) {
+    // The one fact a loud turn is judged against: where the eye looks now.
+    const covered = inWatcherGaze(game, game.watcher.facing, p.x, p.y);
+    spend();
+    return { ok: true, event: "listen", covered, quadrant: quadrantOf(game, p.x, p.y) };
+  }
+  if (skill === PRISONER_SKILLS.FREEZE) {
+    p.frozen = true;
+    p.mp = 0;
+    spend();
+    logMsg(game, `Prisoner ${p.id + 1} goes perfectly still.`);
+    return { ok: true, event: "freeze" };
+  }
+  return { ok: false, reason: "unknown-skill" };
 }
 
 // A living teammate who ends their move within reach of a held prisoner opens
@@ -665,7 +751,11 @@ export function useItem(game, kind, arg) {
     logMsg(game, pulled
       ? `A flare goes up — ${pulled} guard${pulled === 1 ? "" : "s"} break off toward the light.`
       : `A flare goes up over the ${DIRS[quad]} quadrant. Nothing answers it.`);
-    return { ok: true, event: "flare", x: tx, y: ty, pulled };
+    // Thrown from a cell, the flash is the cover you slip out under. With the
+    // bare-handed struggle gone, this is the Flare's way out of custody.
+    const freed = !!p.custody;
+    if (freed) release(game, p, "slipped away under the flare");
+    return { ok: true, event: "flare", x: tx, y: ty, pulled, freed };
   }
 
   if (kind === ITEM_KINDS.MUFFLE) {
@@ -842,7 +932,7 @@ export function endPrisonerTurn(game) {
   // Walking 2+ tiles this turn reveals the tile the prisoner STARTED on —
   // unless a MUFFLE was spent this turn, which is exactly what it buys.
   const noisy = turnIsNoisy(p);
-  p.loud = (noisy && !p.muffled) || !!p.brokeWindowThisTurn;
+  p.loud = (noisy && !p.muffled) || !!p.brokeWindowThisTurn || !!p.sprinted;
   // The prisoner's OWN memory of where they last made noise. Theirs to know
   // (they were there), and the best evidence they have of where the eye will
   // turn next, since a Watcher hunts noise.
@@ -1225,6 +1315,7 @@ export function setBluff(game, dir) {
 //  - hard:   lit OR noise on/adjacent (within 1 tile) — sound alone can
 //            doom you if you're careless nearby, not just on the exact tile.
 export function isExposed(game, x, y, difficulty, prisoner = null) {
+  if (prisoner && prisoner.frozen) return false; // FREEZE: still as stone
   if (isLit(game, x, y)) return true;
   if (difficulty === "easy") return false;
   // Making noise: a prisoner whose turn just made noise is exposed to the
@@ -1314,7 +1405,7 @@ export function endWatcherTurn(game) {
   game.watcher.announcements = [];
   // A loud turn is answered by exactly one scan: this one. The companions'
   // turns that follow are not, or one dash would be punished three times.
-  for (const q of game.prisoners) q.loud = false;
+  for (const q of game.prisoners) { q.loud = false; q.frozen = false; }
   game.watcher.turnStartFacing = null;
   // Tick every skill cooldown down one Watcher turn.
   for (const k of Object.keys(game.watcher.skills)) {
@@ -1338,6 +1429,8 @@ export function endWatcherTurn(game) {
   p.startTurnPos = { x: p.x, y: p.y };
   p.stepsThisTurn = 0;
   p.brokeWindowThisTurn = false;
+  p.sprinted = false;
+  for (const k of Object.keys(p.pskills || {})) if (p.pskills[k] > 0) p.pskills[k] -= 1;
   p.selfNoise = []; // "erased when the Watcher's turn begins" — gone by next turn
   p.muffled = false; // one turn only
   game.turn = "Prisoner";
